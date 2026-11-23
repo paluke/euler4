@@ -841,6 +841,12 @@ static int factor_by_spf(uint64_t n, uint64_t *q, factor_t *pairs, int *ng)
 static uint64_t factor_by_small_odd(uint64_t n, uint64_t *q,
                                     factor_t *pairs, int *ng)
 {
+    assert(n % 3 != 0 && n % 5 != 0);  /* spf_index() expects coprime to 30 */
+    if (n < FACTOR_TABLE_LIMIT) {
+        if (!factor_by_spf(n, q, pairs, ng)) return 0;
+        return 1;
+    }
+
     for (unsigned i = 2; i < CNT(small_prime); ++i) {
         /* if (n % small_prime[i] == 0) */
         if (n * small_prime_inv[i] <= small_prime_lim[i]) {
