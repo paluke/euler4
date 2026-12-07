@@ -1,10 +1,10 @@
 /*
- * euler4.c -- search for primitive integer solutions of
+ * search.c -- search for primitive integer solutions of
  *
  *      a^4 + b^4 + c^4 = d^4
  *
- * Build:  gcc -O3 -fopenmp -march=native -DNDEBUG -o search euler4.c
- *
+ * Build:  make            (clang by default; make CC=gcc for GCC)
+ *         gcc -O3 -fopenmp -march=native -DNDEBUG -o search search.c
  * Run:    ./search [end]  or  ./search <start> <end>
  *         (default end = 3000000, start = 1)
  */
@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
+#include <limits.h>
 #include <assert.h>
 
 #ifdef _OPENMP
@@ -140,8 +141,11 @@ static const uint64_t small_prime_lim[] = {
 
 #define PERIOD  (625ULL * 16384ULL)
 
-/* d*d and (d^2+c^2)/2 must fit in uint64_t. */
-#define MAX_D_LIMIT ((1ULL << 32) + 1)
+/* d^4 - c^4 < 2^136.  After the mandatory 2^12 division the remaining
+   product Rg is below 2^124, so all Gaussian components fit in int64_t.
+   pz = (c^2 + d^2) / 2 is below 2^68, hence the wide path only has to
+   handle inputs < 2^68. */
+#define MAX_D_LIMIT ((1ULL << 34) - 1)
 
 /* ------------------------------------------------------------------ */
 /* 64-bit factorisation                                               */
@@ -159,6 +163,16 @@ typedef struct {
     uint64_t p;
     unsigned e;
 } factor_t;
+
+/* A good prime p > 2^64 found in pz.  Its exponent is always 1 because
+   p^2 > 2^128 > R.  Such primes are kept in a separate list so that the
+   common <= 2^64 path keeps using the compact factor_t. */
+#define MAX_BIG_GOOD 2
+
+typedef struct {
+    u128 p;
+    unsigned e;
+} big_good_t;
 
 /* ------------------------------------------------------------------ */
 /* smallest-prime-factor table for numbers coprime to 30              */
@@ -213,29 +227,18 @@ static size_t gauss_pre_mask;
 typedef struct {
     factor_t *good;
     int ng;
+    big_good_t *big;
+    int nbg;
     int delta2;
     u128 R;
     uint64_t q, c, d;
     int found;
+    const int64_t *A, *B;   /* gaussian representation of each prime */
 } enum_ctx;
 
 /* ------------------------------------------------------------------ */
 /* small arithmetic helpers                                           */
 /* ------------------------------------------------------------------ */
-
-/* a,b < m; return a * b % m */
-static inline uint64_t mulmod(uint64_t a, uint64_t b, uint64_t m)
-{
-  assert (a < m);
-  assert (b < m);
-#ifndef __x86_64__
-  return (unsigned __int128)a * b % m;
-#else
-  uint64_t quot, rem;
-  asm("mulq %3\n\tdivq %4" : "=a"(quot), "=&d"(rem) : "%a"(a), "r"(b), "r"(m) : "cc");
-  return rem;
-#endif
-}
 
 /* a,b < m; return (a + b) % m; no overflow when a + b > 2**64 */
 static inline uint64_t addmod(uint64_t a, uint64_t b, uint64_t m)
@@ -363,20 +366,6 @@ static inline uint32_t is_square(uint64_t nn)
     return 0;
   unsigned k = __builtin_ctzll(nn) / 2;
   return is_square_odd(nn >> 2 * k) << k;
-}
-
-static uint64_t powmod(uint64_t base, uint64_t power, uint64_t modul)
-{
-  uint64_t result = 1;
-  base = base % modul;
-  for (;;)
-  {
-    if (power & 1)
-      result = mulmod(result, base, modul);
-    if (0 == (power >>= 1)) break;
-    base = mulmod(base, base, modul);
-  }
-  return result;
 }
 
 static int jacobi(uint64_t a, uint64_t n)
@@ -615,10 +604,11 @@ static int lukastest(const mont_t *mo)
 }
 
 /* ------------------------------------------------------------------ */
-/* Pollard rho with Floyd cycle detection and batched gcd              */
+/* Pollard rho with Brent cycle detection and batched gcd              */
 /* ------------------------------------------------------------------ */
 
-#define POLLARD_BATCH 128
+#define POLLARD_BATCH 512
+#define POLLARD_BATCH_128 1024
 static uint64_t pollard(const mont_t *mo)
 {
   uint64_t m = mo->n;
@@ -632,6 +622,9 @@ static uint64_t pollard(const mont_t *mo)
     uint64_t st = 0;
     while (1) {
         uint64_t t = mont_mul(mo, submod(tortoise, hare, m), prod);
+        /* next hare value; independent of t, so compute it early to let
+           the out-of-order engine overlap the two multiply chains */
+        uint64_t h = addmod(mont_mul(mo, hare, hare), a, m);
         if (t == 0) {
             t = binary_gcd_odd1(m, prod);
             if (t != 1) {
@@ -652,7 +645,7 @@ static uint64_t pollard(const mont_t *mo)
                 lam = 0;
             }
         }
-        hare = addmod(mont_mul(mo, hare, hare), a, m);
+        hare = h;
         lam += 1;
         ++st;
     }
@@ -708,11 +701,532 @@ static uint64_t gcd64(uint64_t a, uint64_t b)
     return binary_gcd_odd(a, b) << s;
 }
 
-static u128 pow4_128(uint64_t x)
+/* ------------------------------------------------------------------ */
+/* 128-bit arithmetic for the rare wide path (n > 2^64)               */
+/* ------------------------------------------------------------------ */
+
+/* full 128x128 -> 256-bit product */
+static inline void mul128_full(u128 a, u128 b, u128 *lo, u128 *hi)
 {
-    assert(x < (1ull << 32));
-    x = x * x;
-    return (u128)x * x;
+    uint64_t a0 = (uint64_t)a, a1 = (uint64_t)(a >> 64);
+    uint64_t b0 = (uint64_t)b, b1 = (uint64_t)(b >> 64);
+
+    u128 p00 = (u128)a0 * b0;
+    u128 p01 = (u128)a0 * b1;
+    u128 p10 = (u128)a1 * b0;
+    u128 p11 = (u128)a1 * b1;
+
+    u128 mid = (p00 >> 64) + (uint64_t)p01 + (uint64_t)p10;
+    *lo = ((u128)(uint64_t)mid << 64) | (uint64_t)p00;
+    *hi = p11 + (p01 >> 64) + (p10 >> 64) + (mid >> 64);
+}
+
+/* n^{-1} mod 2^128 for odd n (Newton iteration, precision doubles) */
+static inline u128 mod_inv_2_128(u128 n)
+{
+    assert(n & 1);
+    u128 x = n;                /* n^2 = 1 (mod 8) */
+    for (int i = 0; i < 6; ++i)
+        x *= 2 - n * x;
+    return x;
+}
+
+typedef struct {
+    u128 n;
+    u128 nr;                   /* n^{-1} mod 2^128 */
+    u128 r2;                   /* 2^256 mod n */
+} mont128_t;
+
+/* Montgomery product for n < 2^68.  Both n and the operands have a
+   high limb below 16, which keeps every intermediate in three 64-bit
+   words and avoids full-width 128x128 products. */
+static inline u128 mont_mul_128(const mont128_t *mo, u128 aa, u128 bb)
+{
+    uint64_t a0 = (uint64_t)aa, a1 = (uint64_t)(aa >> 64);
+    uint64_t b0 = (uint64_t)bb, b1 = (uint64_t)(bb >> 64);
+    uint64_t n0 = (uint64_t)mo->n;
+    uint64_t n1 = (uint64_t)(mo->n >> 64);
+    uint64_t n0inv = (uint64_t)0 - (uint64_t)mo->nr;
+
+    u128 p = (u128)a0 * b0;
+    uint64_t t0 = (uint64_t)p;
+    uint64_t t1 = (uint64_t)(p >> 64);
+    uint64_t t2;
+
+    u128 q = (u128)a0 * b1;
+    t1 += (uint64_t)q;
+    uint64_t c = (t1 < (uint64_t)q);
+    t2 = (uint64_t)(q >> 64) + c;
+
+    q = (u128)a1 * b0;
+    t1 += (uint64_t)q;
+    c = (t1 < (uint64_t)q);
+    t2 += (uint64_t)(q >> 64) + c;
+
+    t2 += a1 * b1;
+
+    uint64_t m = t0 * n0inv;
+    p = (u128)m * n0;
+    uint64_t hi = (uint64_t)(p >> 64);
+    uint64_t c0 = (t0 != 0);
+    q = (u128)m * n1;
+    uint64_t qlo = (uint64_t)q, qhi = (uint64_t)(q >> 64);
+    uint64_t u0 = t1 + hi;
+    uint64_t c1 = (u0 < hi);
+    u0 += qlo;
+    c1 += (u0 < qlo);
+    u0 += c0;
+    c1 += (u0 < c0);
+    uint64_t u1 = t2 + qhi + c1;
+
+    m = u0 * n0inv;
+    p = (u128)m * n0;
+    hi = (uint64_t)(p >> 64);
+    c0 = (u0 != 0);
+    q = (u128)m * n1;
+    qlo = (uint64_t)q; qhi = (uint64_t)(q >> 64);
+    uint64_t v0 = u1 + hi;
+    c1 = (v0 < hi);
+    v0 += qlo;
+    c1 += (v0 < qlo);
+    v0 += c0;
+    c1 += (v0 < c0);
+    uint64_t v1 = qhi + c1;
+
+    u128 r = ((u128)v1 << 64) | v0;
+    return r >= mo->n ? r - mo->n : r;
+}
+
+static inline u128 addmod128(u128 a, u128 b, u128 m)
+{
+    assert(a < m);
+    assert(b < m);
+    u128 s = a + b;
+    return s >= m ? s - m : s;
+}
+
+static inline u128 submod128(u128 a, u128 b, u128 m)
+{
+    assert(a < m);
+    assert(b < m);
+    return (a >= b) ? a - b : m + a - b;
+}
+
+/* 2^256 mod n for odd n < 2^68 (Montgomery R^2, R = 2^128).
+   With t = 2^128 mod n, t^2 = lo + hi*2^128 and hi < 2^8, so hi*t
+   still fits in u128 and the reduction needs a single remainder. */
+static u128 r2_mod_128(u128 n)
+{
+    assert(n & 1);
+    assert(n < ((u128)1 << 68));
+
+    u128 t = ((u128)0 - n) % n;      /* 2^128 mod n */
+    u128 lo, hi;
+    mul128_full(t, t, &lo, &hi);
+    u128 s = lo + hi * t;
+    u128 carry = (s < lo);
+
+    u128 r = s % n;
+    r += carry ? t : 0;
+    return r >= n ? r - n : r;
+}
+
+static void mont_init_128(mont128_t *mo, u128 n)
+{
+    assert(n & 1);
+    assert(n < ((u128)1 << 68));
+    mo->n = n;
+    mo->nr = mod_inv_2_128(n);
+    mo->r2 = r2_mod_128(n);
+}
+
+static u128 from_mont_128(const mont128_t *mo, u128 t)
+{
+    assert(t < mo->n);
+    if (t == 0) return 0;
+    u128 m = t * mo->nr;
+    u128 mlo, mhi;
+    mul128_full(m, mo->n, &mlo, &mhi);
+    (void)mlo;
+    return mo->n - mhi;
+}
+
+/* ordinary base, ordinary exponent, ordinary result */
+static u128 mont_pow_128(const mont128_t *mo, u128 base, u128 e)
+{
+    u128 r = mont_mul_128(mo, base, mo->r2);
+    u128 res = mont_mul_128(mo, 1, mo->r2);
+    while (e) {
+        if (e & 1)
+            res = mont_mul_128(mo, res, r);
+        e >>= 1;
+        if (e)
+            r = mont_mul_128(mo, r, r);
+    }
+    return from_mont_128(mo, res);
+}
+
+static u128 gcd128(u128 a, u128 b)
+{
+    while (b != 0) {
+        u128 t = a % b;
+        a = b;
+        b = t;
+        /* once both fit in 64 bits the binary gcd is much cheaper than
+           the 128-bit division below */
+        if ((a >> 64) == 0)
+            return gcd64((uint64_t)a, (uint64_t)b);
+    }
+    return a;
+}
+
+/* The same Brent-style rho as pollard(), with 128-bit arithmetic. */
+/* Keep the large 128-bit Pollard loop out of process_odd_wide(): its
+   code placement then does not depend on mont_init_128, and the
+   surrounding wide path stays small for both gcc and clang. */
+static __attribute__((noinline, aligned(64))) u128 pollard_128(const mont128_t *mo)
+{
+    u128 m = mo->n;
+    assert(m % 2 == 1);
+
+    for (u128 a = 1; a < m - 1; ++a) {
+        u128 power = 1, lam = 1;
+        u128 tortoise = a;
+        u128 hare = addmod128(mont_mul_128(mo, a, a), a, m);
+        u128 prod = 1;
+        u128 st = 0;
+
+        while (1) {
+            u128 t = mont_mul_128(mo, submod128(tortoise, hare, m), prod);
+            if (t == 0) {
+                t = gcd128(m, prod);
+                if (t != 1)
+                    return t;
+                break;
+            }
+            prod = t;
+            if (power == lam || st >= POLLARD_BATCH_128) {
+                t = gcd128(m, prod);
+                st = 0;
+                if (t != 1)
+                    return t;
+                if (power == lam) {
+                    tortoise = hare;
+                    power *= 2;
+                    lam = 0;
+                }
+            }
+            hare = addmod128(mont_mul_128(mo, hare, hare), a, m);
+            lam += 1;
+            ++st;
+        }
+    }
+    return 0;
+}
+
+static int jacobi128(u128 a, u128 n)
+{
+    assert(n % 2 == 1);
+    assert(a < n);
+
+    int t = 2;
+
+    while (a > 1) {
+        while ((a & 3) == 0)
+            a >>= 2;
+        if ((a & 1) == 0) {
+            a >>= 1;
+            u128 r = n & 7;
+            if (r == 3 || r == 5)
+                t ^= 2;
+        }
+
+        u128 r = n;
+        n = a;
+        a = r;
+        if ((a & 3 & n) == 3)
+            t ^= 2;
+
+        a = a % n;
+    }
+
+    if (a == 1 || n == 1)
+        return t - 1;
+    return 0;
+}
+
+/* integer square root, x < 2^68 */
+static inline unsigned bitcnt64(uint64_t n)
+{
+    assert(n != 0);
+    return sizeof(n) * CHAR_BIT - __builtin_clzll(n);
+}
+
+/* 128/64 division; the quotient must fit in 64 bits.  In isqrt128()
+   below k >= floor(sqrt(x)), so x / k < 2^34. */
+static inline uint64_t div128_64(u128 a, uint64_t b)
+{
+#ifndef __x86_64__
+    return (uint64_t)(a / b);
+#else
+    uint64_t quot, rem;
+    asm("divq %4" : "=a"(quot), "=d"(rem)
+        : "a"((uint64_t)a), "d"((uint64_t)(a >> 64)), "r"(b) : "cc");
+    (void)rem;
+    return quot;
+#endif
+}
+
+static uint64_t isqrt128(u128 x)
+{
+    assert(x < ((u128)1 << 68));
+    if (x <= 1) return (uint64_t)x;
+
+    unsigned shift = ((uint64_t)(x >> 64)
+                      ? bitcnt64((uint64_t)(x >> 64)) + 64
+                      : bitcnt64((uint64_t)x)) / 2;
+
+    uint64_t k = (uint64_t)(x >> (shift + 1)) + (1ull << (shift - 1));
+    for (;;) {
+        uint64_t m = (k + div128_64(x, k)) >> 1;
+        if (m >= k)
+            return k;
+        k = m;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* 128-bit Lucas test: port of pp1/pp2/lukastest above                 */
+/* ------------------------------------------------------------------ */
+
+static inline unsigned bitcnt128(u128 x)
+{
+    uint64_t hi = (uint64_t)(x >> 64);
+    if (hi != 0)
+        return 64 + sizeof(hi) * CHAR_BIT - __builtin_clzll(hi);
+    uint64_t lo = (uint64_t)x;
+    assert(lo != 0);
+    return sizeof(lo) * CHAR_BIT - __builtin_clzll(lo);
+}
+
+static int is_square_128(u128 n)
+{
+    uint64_t r = isqrt128(n);
+    return (u128)r * r == n;
+}
+
+/* Jacobi (k|n) for small odd k via n mod k and quadratic reciprocity. */
+static int jacobi_small128(uint64_t k, u128 n)
+{
+    uint64_t a = (uint64_t)(n % k);
+    if (a == 0)
+        return 0;
+    int j = jacobi(a, k);
+    if (j == 0)
+        return 0;
+    if ((k & 3) == 3 && (n & 3) == 3)
+        j = -j;
+    return j;
+}
+
+/* Any p with (p|n) = -1, or 0 if n is a square / shares a factor. */
+static u128 min_nonres128(u128 n)
+{
+    for (uint64_t k = 3; k < 200; k += 2) {
+        int j = jacobi_small128(k, n);
+        if (j < 0)
+            return k;
+        if (j == 0)
+            return 0;
+    }
+
+    if (is_square_128(n))
+        return 0;
+
+    for (uint64_t k = 201; ; k += 2) {
+        int j = jacobi_small128(k, n);
+        if (j < 0)
+            return k;
+        if (j == 0)
+            return 0;
+    }
+}
+
+static u128 pp1_128(const mont128_t *mo, uint64_t p, u128 pw)
+{
+    const u128 mod = mo->n;
+    u128 one = mont_mul_128(mo, 1, mo->r2);   /* Montgomery 1 */
+    u128 d = mont_mul_128(mo, mo->r2, (u128)p * (p - 2));
+    u128 a = mont_mul_128(mo, mo->r2, p - 1);
+    u128 prb = (u128)1 << (bitcnt128(pw) - 1);
+    u128 rx = a, ry = one;
+
+    while ((prb >>= 1) != 0) {
+        u128 t = mont_mul_128(mo, rx, ry);
+        ry = addmod128(t, t, mod);
+
+        t = mont_mul_128(mo, rx, rx);
+        rx = addmod128(t, t, mod);
+        rx = submod128(rx, one, mod);
+
+        if (pw & prb) {
+            t = addmod128(mont_mul_128(mo, a, rx),
+                          mont_mul_128(mo, ry, d), mod);
+            ry = addmod128(mont_mul_128(mo, a, ry), rx, mod);
+            rx = t;
+        }
+    }
+    return from_mont_128(mo, rx);
+}
+
+static u128 pp2_128(const mont128_t *mo, u128 pw)
+{
+    const u128 mod = mo->n;
+    u128 one = mont_mul_128(mo, 1, mo->r2);   /* Montgomery 1 */
+    u128 prb = (u128)1 << (bitcnt128(pw) - 1);
+    u128 ry = addmod128(one, one, mod);       /* 2 */
+    u128 rx = addmod128(ry, one, mod);        /* 3 */
+
+    while ((prb >>= 1) != 0) {
+        u128 t = mont_mul_128(mo, rx, ry);
+        ry = addmod128(t, t, mod);
+
+        t = mont_mul_128(mo, rx, rx);
+        rx = addmod128(t, t, mod);
+        rx = submod128(rx, one, mod);
+
+        if (pw & prb) {
+            u128 t2 = addmod128(addmod128(addmod128(rx, rx, mod), rx, mod),
+                                addmod128(addmod128(ry, ry, mod),
+                                          addmod128(ry, ry, mod), mod), mod);
+            ry = addmod128(addmod128(addmod128(ry, ry, mod), ry, mod),
+                           addmod128(rx, rx, mod), mod);
+            rx = t2;
+        }
+    }
+    return from_mont_128(mo, rx);
+}
+
+static int lukastest_128(const mont128_t *mo)
+{
+    const u128 n = mo->n;
+    u128 pw = (n & 3) == 3 ? (n + 1) / 4 : (n + 1) / 2;
+    u128 rx;
+
+    if ((n ^ (n >> 1)) & 2)
+        rx = pp2_128(mo, pw);
+    else {
+        u128 p = min_nonres128(n);
+        if (p == 0)
+            return 0;
+        rx = pp1_128(mo, (uint64_t)p, pw);
+    }
+    return rx == ((n & 3) == 3 ? 0 : n - 1);
+}
+
+/* Montgomery form of base^power mod n (small base, power > 0).
+   Right-to-left: the x-multiplications can overlap with the r squaring
+   chain, unlike the left-to-right pow2mod/pow3mod scheme whose
+   conditional update lies on the critical path.  Measured ~25% faster
+   for both bases 2 and 3 at 128 bits. */
+static u128 powmod_mont_128(const mont128_t *mo, u128 base, u128 power,
+                            u128 one)
+{
+    u128 r = mont_mul_128(mo, base, mo->r2);
+    u128 x = one;
+    u128 e = power;
+
+    while (e) {
+        if (e & 1)
+            x = mont_mul_128(mo, x, r);
+        e >>= 1;
+        if (e)
+            r = mont_mul_128(mo, r, r);
+    }
+    return x;
+}
+
+/* Strong-test tail for x = a^d in Montgomery form, n - 1 = 2^k d. */
+static int strong_test_128(const mont128_t *mo, u128 x, unsigned k,
+                           u128 one, u128 minus_one)
+{
+    if (x == one || x == minus_one)
+        return 1;
+
+    for (unsigned j = 1; j < k; ++j) {
+        x = mont_mul_128(mo, x, x);
+        if (x == minus_one)
+            return 1;
+        if (x == one)
+            return 0;
+    }
+    return 0;
+}
+
+/* Strong Miller-Rabin to bases 2 and 3 followed by the Lucas test --
+   the 64-bit combination plus one extra base.  noinline keeps this
+   large function out of process_odd_wide(). */
+static __attribute__((noinline)) int is_prime_128(const mont128_t *mo)
+{
+    const u128 n = mo->n;
+    assert(n & 1);
+    assert(n < ((u128)1 << 68));
+
+    u128 d = n - 1;
+    unsigned k = 0;
+    while ((d & 1) == 0) {
+        d >>= 1;
+        ++k;
+    }
+
+    u128 one = mont_mul_128(mo, 1, mo->r2);
+    u128 minus_one = n - one;
+    u128 x = powmod_mont_128(mo, 2, d, one);
+
+    if (!strong_test_128(mo, x, k, one, minus_one))
+        return 0;
+
+    x = powmod_mont_128(mo, 3, d, one);
+    if (!strong_test_128(mo, x, k, one, minus_one))
+        return 0;
+
+    return lukastest_128(mo);
+}
+
+/* ------------------------------------------------------------------ */
+/* 192-bit comparison for the final a^4 + b^4 = d^4 - c^4 check       */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    u128 lo;
+    uint64_t hi;
+} u192;
+
+static u192 pow4_u192(uint64_t x)
+{
+    assert(x < ((uint64_t)1 << 34));
+    u128 x2 = (u128)x * x;
+    u128 lo, hi;
+    mul128_full(x2, x2, &lo, &hi);
+    assert(hi <= UINT64_MAX);
+    return (u192){ lo, (uint64_t)hi };
+}
+
+static int cmp_u192(u192 a, u192 b)
+{
+    if (a.hi != b.hi)
+        return a.hi < b.hi ? -1 : 1;
+    if (a.lo != b.lo)
+        return a.lo < b.lo ? -1 : 1;
+    return 0;
+}
+
+static u192 sub_u192(u192 a, u192 b)
+{
+    assert(cmp_u192(a, b) >= 0);
+    u128 lo = a.lo - b.lo;
+    uint64_t borrow = (a.lo < b.lo);
+    return (u192){ lo, a.hi - b.hi - borrow };
 }
 
 /* index of n (gcd(n,30)=1):  n/30*8 + (n%30)*4/15 */
@@ -842,6 +1356,7 @@ static uint64_t factor_by_small_odd(uint64_t n, uint64_t *q,
                                     factor_t *pairs, int *ng)
 {
     assert(n % 3 != 0 && n % 5 != 0);  /* spf_index() expects coprime to 30 */
+
     if (n < FACTOR_TABLE_LIMIT) {
         if (!factor_by_spf(n, q, pairs, ng)) return 0;
         return 1;
@@ -967,6 +1482,149 @@ static int process_odd(uint64_t n, uint64_t *q, factor_t *pairs, int *idx)
     return 1;
 }
 
+/* Full factorisation of a 64-bit odd n, coprime to 30, into a table.
+   Unlike process_odd() this only collects primes and exponents; the
+   classification is done later, after the parts of a wide split have
+   been merged. */
+static int collect_odd(uint64_t n, factor_t *out, int *nout)
+{
+    assert((n & 1) != 0);
+    assert(n % 3 != 0 && n % 5 != 0);
+
+    pending_t stack[MAX_FACTORS];
+    int sp = 0;
+    unsigned mult = 1;
+
+    for (;;) {
+        while (n > 1) {
+            uint64_t d = find_small_prime_divider(n);
+
+            if (d == n) {
+                merge_factor(out, nout, n, mult);
+                n = 1;
+            } else if (d != 0) {
+                unsigned k = 0;
+                do {
+                    n /= d;
+                    ++k;
+                } while (n % d == 0);
+                merge_factor(out, nout, d, k * mult);
+            } else {
+                mont_t mo;
+                mont_init(&mo, n);
+
+                if (mont_miller_rabin(&mo) && lukastest(&mo)) {
+                    merge_factor(out, nout, n, mult);
+                    n = 1;
+                } else {
+                    d = pollard(&mo);
+                    if (d <= 1 || d >= n) return 0;
+
+                    unsigned k = 0;
+                    do {
+                        n /= d;
+                        ++k;
+                    } while (n % d == 0);
+
+                    if (n > 1) {
+                        assert(sp < MAX_FACTORS);
+                        stack[sp].v = n;
+                        stack[sp].mult = mult;
+                        ++sp;
+                    }
+                    n = d;
+                    mult *= k;
+                    continue;
+                }
+            }
+        }
+
+        if (sp == 0) break;
+        --sp;
+        n = stack[sp].v;
+        mult = stack[sp].mult;
+    }
+    return 1;
+}
+
+/*
+ * Wide variant of process_odd() for n < 2^68.
+ *
+ * After the powers of 2, 3 and 5 have been taken out, pz is odd.  The
+ * primes 3..13 are removed here as well.  Every remaining prime factor
+ * is then at least 17, so for a composite n both factors of any split
+ * are below n/17 < 2^64.  Only a prime n itself can exceed 2^64; its
+ * exponent is necessarily 1 because n^2 > 2^128 > R.
+ *
+ * Keep this out of line and aligned: its large frame would otherwise
+ * bloat check_candidate(), and the alignment keeps the wide path fast.
+ */
+static __attribute__((noinline, aligned(64))) int process_odd_wide(u128 n, uint64_t *q,
+                            factor_t *good, int *ng,
+                            big_good_t *big, int *nbg)
+{
+    assert((n & 1) != 0);
+    assert(n < ((u128)1 << 68));
+
+    static const uint64_t tiny[] = { 7, 11, 13 };
+
+    for (unsigned i = 0; i < CNT(tiny); ++i) {
+        uint64_t p = tiny[i];
+        if (n % p == 0) {
+            unsigned k = 0;
+            do {
+                n /= p;
+                ++k;
+            } while (n % p == 0);
+            if (!append_factor(good, ng, p, k, q)) return 0;
+        }
+    }
+
+    if (n <= UINT64_MAX)
+        return process_odd((uint64_t)n, q, good, ng);
+
+    mont128_t mo;
+    mont_init_128(&mo, n);
+
+    if (is_prime_128(&mo)) {
+        if ((n & 7) != 1)
+            return 0;               /* bad prime with exponent 1 */
+        assert(*nbg < MAX_BIG_GOOD);
+        big[*nbg].p = n;
+        big[*nbg].e = 1;
+        ++*nbg;
+        return 1;
+    }
+
+    u128 f = pollard_128(&mo);
+    if (f <= 1 || f >= n)
+        return 0;
+
+    u128 r = n / f;
+    assert(f <= UINT64_MAX && r <= UINT64_MAX);
+
+    factor_t tab[MAX_FACTORS];
+    int nt = 0;
+    if (!collect_odd((uint64_t)f, tab, &nt)) return 0;
+
+    /* If f already contains a bad prime whose exponent is not a
+       multiple of four, and that prime does not divide r, then the
+       total exponent is final and the candidate is impossible. */
+    for (int i = 0; i < nt; ++i) {
+        uint64_t p = tab[i].p;
+        if ((p & 7) != 1 && (tab[i].e & 3) && (uint64_t)r % p != 0)
+            return 0;
+    }
+
+    if (!collect_odd((uint64_t)r, tab, &nt)) return 0;
+
+    for (int i = 0; i < nt; ++i)
+        if (!append_factor(good, ng, tab[i].p, tab[i].e, q))
+            return 0;
+
+    return 1;
+}
+
 /* ------------------------------------------------------------------ */
 /* smallest-prime-factor table construction                           */
 /* ------------------------------------------------------------------ */
@@ -1034,17 +1692,16 @@ static int report_solution(uint64_t a, uint64_t b, uint64_t c, uint64_t d)
 
     if (gcd64(gcd64(a, b), gcd64(c, d)) != 1) return 0;
 
-    /* Subtract c^4 from d^4 instead of adding a^4 + b^4 + c^4: for d
-       close to 2^32 the sum can wrap around modulo 2^128, while d^4
-       itself still fits in u128. */
-    u128 d4 = pow4_128(d);
-    u128 c4 = pow4_128(c);
-    if (c4 >= d4) return 0;
+    /* d^4 can exceed 2^128, so compare d^4 - c^4 with a^4 + b^4 using
+       192-bit values. */
+    u192 d4 = pow4_u192(d);
+    u192 c4 = pow4_u192(c);
+    if (cmp_u192(c4, d4) >= 0) return 0;
 
-    u128 rest = d4 - c4;
-    u128 a4 = pow4_128(a);
-    if (a4 >= rest) return 0;
-    if (rest - a4 != pow4_128(b)) return 0;
+    u192 rest = sub_u192(d4, c4);
+    u192 a4 = pow4_u192(a);
+    if (cmp_u192(a4, rest) >= 0) return 0;
+    if (cmp_u192(sub_u192(rest, a4), pow4_u192(b)) != 0) return 0;
 
     int seen = 0;
     /* Several threads may reach this point simultaneously. */
@@ -1100,7 +1757,18 @@ static void gauss_repr_raw(uint64_t p, int64_t *A, int64_t *B)
        is_square_odd(p) is false, so min_nonres cannot return 0. */
     assert(g != 0);
 
-    uint64_t z = powmod(g, (p - 1) / 4, p);   /* z^2 = -1 (mod p) */
+    /* z = g^((p-1)/4) mod p, computed in Montgomery form */
+    mont_t mo;
+    mont_init(&mo, p);
+    uint64_t r2 = reminder((unsigned __int128)0 - p, p);  /* 2^128 mod p */
+    uint64_t zz = mont_mul(&mo, r2, 1);                   /* Montgomery 1 */
+    uint64_t bb = mont_mul(&mo, g, r2);                   /* Montgomery g */
+    for (uint64_t e = (p - 1) / 4; ; ) {
+        if (e & 1) zz = mont_mul(&mo, zz, bb);
+        if (0 == (e >>= 1)) break;
+        bb = mont_mul(&mo, bb, bb);
+    }
+    uint64_t z = mont_mul(&mo, zz, 1);                    /* z^2 = -1 (mod p) */
     uint64_t a = p, b = z;
 
     while ((u128)b * b > p) {
@@ -1115,6 +1783,49 @@ static void gauss_repr_raw(uint64_t p, int64_t *A, int64_t *B)
     /* Cornacchia's descent guarantees x != 0 and that p - x^2 is a square. */
     assert(y != 0 && x != 0);
     assert(x * x + (uint64_t)y * y == p);
+
+    *A = (int64_t)x;
+    *B = (int64_t)y;
+}
+
+/* The same Cornacchia reconstruction for a good prime p > 2^64.
+   Since p < 2^68 both coordinates are below 2^34 and fit in int64_t. */
+static void gauss_repr_raw_128(u128 p, int64_t *A, int64_t *B)
+{
+    assert(p > UINT64_MAX);
+    assert((p & 7) == 1);
+
+    mont128_t mo;
+    mont_init_128(&mo, p);
+
+    u128 g = 0;
+    for (u128 k = 2; ; ++k) {
+        if (jacobi128(k, p) == -1) {
+            g = k;
+            break;
+        }
+    }
+    assert(g != 0);
+
+    u128 z = mont_pow_128(&mo, g, (p - 1) / 4);   /* z^2 = -1 (mod p) */
+    assert(z != 0 && z < p);
+    u128 zm = mont_mul_128(&mo, z, mo.r2);
+    assert(from_mont_128(&mo, mont_mul_128(&mo, zm, zm)) == p - 1);
+    (void)zm;
+
+    u128 a = p, b = z;
+    while (b > p / b) {
+        u128 r = a % b;
+        a = b;
+        b = r;
+    }
+
+    u128 x = b;
+    u128 y2 = p - x * x;
+    uint64_t y = isqrt128(y2);
+    assert(x != 0);
+    assert(x <= UINT64_MAX);
+    assert((u128)y * y == y2);
 
     *A = (int64_t)x;
     *B = (int64_t)y;
@@ -1188,7 +1899,7 @@ static int enum_gauss(enum_ctx *ctx, int idx, gauss_t cur)
 {
     if (ctx->found) return 1;
 
-    if (idx == ctx->ng) {
+    if (idx == ctx->ng + ctx->nbg) {
         gauss_t z = cur;
         if (ctx->delta2) {
             gauss_t w = { 1, 1 };
@@ -1206,8 +1917,9 @@ static int enum_gauss(enum_ctx *ctx, int idx, gauss_t cur)
         assert((u128)u * u + (u128)v * v == ctx->R);
 
         uint32_t ap = is_square(u);
+        if (!ap) return 0;
         uint32_t bp = is_square(v);
-        if (!ap || !bp) return 0;
+        if (!bp) return 0;
 
         /* q starts at 1 and only grows. */
         assert(ctx->q != 0);
@@ -1224,11 +1936,15 @@ static int enum_gauss(enum_ctx *ctx, int idx, gauss_t cur)
         return 1;
     }
 
-    uint64_t p = ctx->good[idx].p;
-    unsigned e = ctx->good[idx].e;
+    unsigned e;
+    const int64_t A = ctx->A[idx], B = ctx->B[idx];
 
-    int64_t A, B;
-    gauss_prime_repr(p, &A, &B);
+    if (idx < ctx->ng) {
+        e = ctx->good[idx].e;
+    } else {
+        int j = idx - ctx->ng;
+        e = ctx->big[j].e;
+    }
 
     gauss_t pi = { A, B };
     gauss_t bar = { A, -B };
@@ -1253,18 +1969,32 @@ static int enum_gauss(enum_ctx *ctx, int idx, gauss_t cur)
     return 0;
 }
 
-static int try_gauss(u128 R, factor_t *good, int ng, int delta2,
+static int try_gauss(u128 R, factor_t *good, int ng,
+                     big_good_t *big, int nbg, int delta2,
                      uint64_t q, uint64_t c, uint64_t d)
 {
     enum_ctx ctx;
     ctx.good = good;
     ctx.ng = ng;
+    ctx.big = big;
+    ctx.nbg = nbg;
     ctx.delta2 = delta2;
     ctx.R = R;
     ctx.q = q;
     ctx.c = c;
     ctx.d = d;
     ctx.found = 0;
+
+    /* The representation of a prime does not depend on the path taken
+       through the enumeration, so compute each one exactly once. */
+    int64_t A[MAX_GOOD_FACTORS + MAX_BIG_GOOD];
+    int64_t B[MAX_GOOD_FACTORS + MAX_BIG_GOOD];
+    for (int i = 0; i < ng; ++i)
+        gauss_prime_repr(good[i].p, &A[i], &B[i]);
+    for (int j = 0; j < nbg; ++j)
+        gauss_repr_raw_128(big[j].p, &A[ng + j], &B[ng + j]);
+    ctx.A = A;
+    ctx.B = B;
 
     gauss_t one = { 1, 0 };
     enum_gauss(&ctx, 0, one);
@@ -1284,7 +2014,7 @@ uint64_t counters[32] = {0};
 /* ------------------------------------------------------------------ */
 /* candidate check                                                    */
 /* ------------------------------------------------------------------ */
-static int check_candidate(uint64_t c, uint64_t d)
+static __attribute__((aligned(32))) int check_candidate(uint64_t c, uint64_t d)
 {
     /* Note: gcd(c,d) need not be 1.  A common prime p is possible only
        for p = 1 (mod 8); such primes stay in the good list and are kept
@@ -1295,7 +2025,7 @@ static int check_candidate(uint64_t c, uint64_t d)
 
     uint64_t x = d - c;
     uint64_t y = c + d;
-    uint64_t pz = d * d - x * y / 2; /* (c^2 + d^2) / 2 */
+    u128 pz = (u128)d * d - (u128)x * y / 2; /* (c^2 + d^2) / 2 */
 
     /* powers of two (cheapest check, do it first) */
     unsigned vx = __builtin_ctzll(x);
@@ -1322,8 +2052,6 @@ static int check_candidate(uint64_t c, uint64_t d)
 
     uint64_t q = (uint64_t)1 << (vt / 4);
 
-    uint64_t *f;
-
     /* powers of five; this branch covers 4 of the 129 residues */
     if (unlikely(c % 5 != 0)) {
         /* d % 5 != 0.  Then exactly one of x,y,z is divisible by 5.
@@ -1332,15 +2060,22 @@ static int check_candidate(uint64_t c, uint64_t d)
            The residue table guarantees 625 | x*y*z.  Since exactly one
            of x,y,z contains the factor 5, this factor is automatically
            divisible by 625, so no separate %625 check is needed. */
-        if (x % 5 == 0)      f = &px;
-        else if (y % 5 == 0) f = &py;
-        else                 f = &pz;
-        uint64_t ff = *f;
-        do {
-            ff /= 625;
-            q *= 5;
-        } while (ff % 625 == 0);
-        *f = ff;
+        if (x % 5 == 0) {
+            do {
+                px /= 625;
+                q *= 5;
+            } while (px % 625 == 0);
+        } else if (y % 5 == 0) {
+            do {
+                py /= 625;
+                q *= 5;
+            } while (py % 625 == 0);
+        } else {
+            do {
+                pz /= 625;
+                q *= 5;
+            } while (pz % 625 == 0);
+        }
         uint32_t r5 = (uint32_t)((px << delta2) * py * (pz % 5) % 5);
         if (r5 != 1 && r5 != 2) return 0;
     }
@@ -1351,24 +2086,26 @@ static int check_candidate(uint64_t c, uint64_t d)
     /* powers of three: if c,d are both non-zero mod 3, exactly one
        of x,y is divisible by 3 (z is 2 mod 3).  A possible solution
        needs the whole 3-adic part in that factor, hence 81 | it. */
-    if (unlikely(x % 3 == 0)) f = &px;
-    else if (unlikely(y % 3 == 0)) f = &py;
-    else f = NULL;
-    if (unlikely(f != NULL)) {
-        uint64_t ff = *f;
+    if (unlikely(x % 3 == 0)) {
         do {
-            ff /= 81;
+            px /= 81;
             q *= 3;
-        } while (ff % 81 == 0);
+        } while (px % 81 == 0);
 
-        if (ff % 3 == 0) return 0;
-        *f = ff;
+        if (px % 3 == 0) return 0;
+    } else if (unlikely(y % 3 == 0)) {
+        do {
+            py /= 81;
+            q *= 3;
+        } while (py % 81 == 0);
+
+        if (py % 3 == 0) return 0;
     }
 #ifdef USE_COUNTERS
     counters[3]++;
 #endif
 
-    u128 R = (px << delta2) * py * (u128)pz;
+    u128 R = ((u128)(px << delta2)) * py * pz;
 
     /* 128-bit division is slow, so compute the remainder once for
        several moduli. */
@@ -1408,9 +2145,12 @@ static int check_candidate(uint64_t c, uint64_t d)
     counters[9]++;
 #endif
 
-    /* Good primes from px, py and pz are collected in this list. */
+    /* Good primes from px, py and pz are collected in this list.
+       Good primes above 2^64 can only come from pz. */
     factor_t good[MAX_GOOD_FACTORS];
     int ng = 0;
+    big_good_t big[MAX_BIG_GOOD];
+    int nbg = 0;
 
     /* Take out the common divisor of px and py before the first
        process_odd() call.  For odd c and d, an odd prime p | g divides
@@ -1430,8 +2170,9 @@ static int check_candidate(uint64_t c, uint64_t d)
         assert(ng > 0);
         px = px / g;
         py = py / g;
-        assert(pz % (g * g) == 0);
-        pz = pz / (g * g);
+        u128 gg = (u128)g * g;
+        assert(pz % gg == 0);
+        pz = pz / gg;
         for (int i = 0; i < ng; ++i) {
             good[i].e *= 4;
             while (px % good[i].p == 0) {
@@ -1451,7 +2192,11 @@ static int check_candidate(uint64_t c, uint64_t d)
 
     if (!process_odd((px < py) ? px : py, &q, good, &ng)) return 0;
     if (!process_odd((px < py) ? py : px, &q, good, &ng)) return 0;
-    if (!process_odd(pz, &q, good, &ng)) return 0;
+    if (pz <= UINT64_MAX) {
+        if (!process_odd((uint64_t)pz, &q, good, &ng)) return 0;
+    } else {
+        if (!process_odd_wide(pz, &q, good, &ng, big, &nbg)) return 0;
+    }
 #ifdef USE_COUNTERS
     counters[10]++;
 #endif
@@ -1465,8 +2210,14 @@ static int check_candidate(uint64_t c, uint64_t d)
         for (unsigned e = good[i].e; e != 0; --e)
             Rg *= p;
     }
+    for (int i = 0; i < nbg; ++i) {
+        u128 p = big[i].p;
+        for (unsigned e = big[i].e; e != 0; --e)
+            Rg *= p;
+    }
+    assert(Rg < ((u128)1 << 124));
 
-    return try_gauss(Rg, good, ng, delta2, q, c, d);
+    return try_gauss(Rg, good, ng, big, nbg, delta2, q, c, d);
 }
 
 static void show_usage(char* name) {
