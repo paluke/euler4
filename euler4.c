@@ -1,10 +1,10 @@
 /*
- * search.c -- search for primitive integer solutions of
+ * euler4.c -- search for primitive integer solutions of
  *
  *      a^4 + b^4 + c^4 = d^4
  *
  * Build:  make            (clang by default; make CC=gcc for GCC)
- *         gcc -O3 -fopenmp -march=native -DNDEBUG -o search search.c
+ *         gcc -O3 -fopenmp -march=native -DNDEBUG -o search euler4.c
  * Run:    ./search [end]  or  ./search <start> <end>
  *         (default end = 3000000, start = 1)
  */
@@ -524,7 +524,7 @@ static uint64_t from_mont(const mont_t *mo, uint64_t t)
   return mo->n - m;
 }
 
-/* modular powering of (x + y√d) */
+/* modular powering of (x + yв€љd) */
 static uint64_t pp1(const mont_t *mo, uint64_t p, uint64_t pw)
 {
   const uint64_t mod = mo->n;
@@ -558,7 +558,7 @@ static uint64_t pp1(const mont_t *mo, uint64_t p, uint64_t pw)
   return from_mont(mo, rx);
 }
 
-/* modular powering of (x + y√2) */
+/* modular powering of (x + yв€љ2) */
 static uint64_t pp2(const mont_t *mo, uint64_t pw)
 {
   const uint64_t mod = mo->n;
@@ -797,6 +797,64 @@ static inline u128 mont_mul_128(const mont128_t *mo, u128 aa, u128 bb)
     return r >= mo->n ? r - mo->n : r;
 }
 
+/* Specialized square: mont_square_128(mo, aa) == mont_mul_128(mo, aa, aa).
+   a0*a1 + a1*a0 needs only one product, added twice. */
+static inline u128 mont_square_128(const mont128_t *mo, u128 aa)
+{
+    uint64_t a0 = (uint64_t)aa, a1 = (uint64_t)(aa >> 64);
+    uint64_t n0 = (uint64_t)mo->n;
+    uint64_t n1 = (uint64_t)(mo->n >> 64);
+    uint64_t n0inv = (uint64_t)0 - (uint64_t)mo->nr;
+
+    u128 p = (u128)a0 * a0;
+    uint64_t t0 = (uint64_t)p;
+    uint64_t t1 = (uint64_t)(p >> 64);
+    uint64_t t2;
+
+    u128 q = (u128)a0 * a1;
+    uint64_t qlo = (uint64_t)q, qhi = (uint64_t)(q >> 64);
+    uint64_t c;
+    t1 += qlo;
+    c = (t1 < qlo);
+    t2 = qhi + c;
+    t1 += qlo;
+    c = (t1 < qlo);
+    t2 += qhi + c;
+
+    t2 += a1 * a1;
+
+    uint64_t m = t0 * n0inv;
+    p = (u128)m * n0;
+    uint64_t hi = (uint64_t)(p >> 64);
+    uint64_t c0 = (t0 != 0);
+    q = (u128)m * n1;
+    qlo = (uint64_t)q; qhi = (uint64_t)(q >> 64);
+    uint64_t u0 = t1 + hi;
+    uint64_t c1 = (u0 < hi);
+    u0 += qlo;
+    c1 += (u0 < qlo);
+    u0 += c0;
+    c1 += (u0 < c0);
+    uint64_t u1 = t2 + qhi + c1;
+
+    m = u0 * n0inv;
+    p = (u128)m * n0;
+    hi = (uint64_t)(p >> 64);
+    c0 = (u0 != 0);
+    q = (u128)m * n1;
+    qlo = (uint64_t)q; qhi = (uint64_t)(q >> 64);
+    uint64_t v0 = u1 + hi;
+    c1 = (v0 < hi);
+    v0 += qlo;
+    c1 += (v0 < qlo);
+    v0 += c0;
+    c1 += (v0 < c0);
+    uint64_t v1 = qhi + c1;
+
+    u128 r = ((u128)v1 << 64) | v0;
+    return r >= mo->n ? r - mo->n : r;
+}
+
 static inline u128 addmod128(u128 a, u128 b, u128 m)
 {
     assert(a < m);
@@ -892,7 +950,7 @@ static __attribute__((noinline, aligned(64))) u128 pollard_128(const mont128_t *
     for (u128 a = 1; a < m - 1; ++a) {
         u128 power = 1, lam = 1;
         u128 tortoise = a;
-        u128 hare = addmod128(mont_mul_128(mo, a, a), a, m);
+        u128 hare = addmod128(mont_square_128(mo, a), a, m);
         u128 prod = 1;
         u128 st = 0;
 
@@ -916,7 +974,7 @@ static __attribute__((noinline, aligned(64))) u128 pollard_128(const mont128_t *
                     lam = 0;
                 }
             }
-            hare = addmod128(mont_mul_128(mo, hare, hare), a, m);
+            hare = addmod128(mont_square_128(mo, hare), a, m);
             lam += 1;
             ++st;
         }
@@ -955,44 +1013,45 @@ static int jacobi128(u128 a, u128 n)
     return 0;
 }
 
-/* integer square root, x < 2^68 */
-static inline unsigned bitcnt64(uint64_t n)
-{
-    assert(n != 0);
-    return sizeof(n) * CHAR_BIT - __builtin_clzll(n);
-}
-
-/* 128/64 division; the quotient must fit in 64 bits.  In isqrt128()
-   below k >= floor(sqrt(x)), so x / k < 2^34. */
-static inline uint64_t div128_64(u128 a, uint64_t b)
-{
-#ifndef __x86_64__
-    return (uint64_t)(a / b);
-#else
-    uint64_t quot, rem;
-    asm("divq %4" : "=a"(quot), "=d"(rem)
-        : "a"((uint64_t)a), "d"((uint64_t)(a >> 64)), "r"(b) : "cc");
-    (void)rem;
-    return quot;
-#endif
-}
-
+/* floor(sqrt(x)) for x < 2^68.  The double approximation uses sqrtsd
+   directly: sqrt() would leave a libm reference even at -O2 (its errno
+   path), and plain "gcc search.c" is not linked with -lm.  For
+   x < 2^68 the approximation is off by less than one, so a single
+   correction step makes the result exact. */
 static uint64_t isqrt128(u128 x)
 {
     assert(x < ((u128)1 << 68));
     if (x <= 1) return (uint64_t)x;
 
-    unsigned shift = ((uint64_t)(x >> 64)
-                      ? bitcnt64((uint64_t)(x >> 64)) + 64
-                      : bitcnt64((uint64_t)x)) / 2;
+#ifdef __x86_64__
+    /* split the conversion so it stays in hardware: (double)x would
+       call __floatundidf from libgcc */
+    double dx = (double)(uint64_t)(x >> 32) * 4294967296.0
+                + (double)(uint32_t)x;
+    double dr;
+    __asm__("sqrtsd %1, %0" : "=x"(dr) : "x"(dx));
+    uint64_t k = (uint64_t)dr;
 
+    if ((u128)k * k > x)
+        --k;
+    else if ((u128)(k + 1) * (k + 1) <= x)
+        ++k;
+    return k;
+#else
+    /* no libm dependency: Newton with the compiler's u128 division */
+    uint64_t xh = (uint64_t)(x >> 64);
+    unsigned bits = xh ? 64 + sizeof(xh) * CHAR_BIT - __builtin_clzll(xh)
+                       : sizeof(uint64_t) * CHAR_BIT
+                             - __builtin_clzll((uint64_t)x);
+    unsigned shift = bits / 2;
     uint64_t k = (uint64_t)(x >> (shift + 1)) + (1ull << (shift - 1));
     for (;;) {
-        uint64_t m = (k + div128_64(x, k)) >> 1;
+        uint64_t m = (uint64_t)((k + x / k) >> 1);
         if (m >= k)
             return k;
         k = m;
     }
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -1029,10 +1088,34 @@ static int jacobi_small128(uint64_t k, u128 n)
     return j;
 }
 
-/* Any p with (p|n) = -1, or 0 if n is a square / shares a factor. */
+/* Any p with (p|n) = -1, or 0 if n is a square / shares a factor.
+   Only called when n % 8 is 1 or 7, where (2|n) = +1; the cases
+   n % 8 == 3, 5 are handled by pp2_128, so 2 is never the answer. */
 static u128 min_nonres128(u128 n)
 {
-    for (uint64_t k = 3; k < 200; k += 2) {
+    /* Hoist the frequent k = 3 and k = 5 cases.  Since
+       2^64 == 1 (mod 3) and (mod 5), n mod k is just
+       (hi mod k + lo mod k) mod k, with no 128-bit division. */
+    uint64_t hi = (uint64_t)(n >> 64);
+    uint64_t lo = (uint64_t)n;
+    uint32_t inv = (uint32_t)((n >> 1) & 1);
+    unsigned m = (unsigned)((hi % 3 + lo % 3) % 3);
+
+    /* (3|n) = -1 for n%3 == 1 with n%4 == 3, and for
+       n%3 == 2 with n%4 == 1. */
+    if (m == 0)
+        return 0;
+    if (m == 2 - inv)
+        return 3;
+
+    /* (5|n) = (n|5) = -1 for n%5 in {2, 3}. */
+    m = (unsigned)((hi % 5 + lo % 5) % 5);
+    if (m == 0)
+        return 0;
+    if (m == 2 || m == 3)
+        return 5;
+
+    for (uint64_t k = 7; k < 200; k += 2) {
         int j = jacobi_small128(k, n);
         if (j < 0)
             return k;
@@ -1566,7 +1649,11 @@ static __attribute__((noinline, aligned(64))) int process_odd_wide(u128 n, uint6
     assert((n & 1) != 0);
     assert(n < ((u128)1 << 68));
 
-    static const uint64_t tiny[] = { 7, 11, 13 };
+    /* n is an odd factor of a sum-of-two-squares residual with common
+       factors removed, so no prime q == 3 (mod 4) can divide it. */
+    static const uint64_t tiny[] = {
+        13, 17, 37, 41, 53, 61, 73, 89, 97, 101, 109, 113
+    };
 
     for (unsigned i = 0; i < CNT(tiny); ++i) {
         uint64_t p = tiny[i];
@@ -2025,7 +2112,6 @@ static __attribute__((aligned(32))) int check_candidate(uint64_t c, uint64_t d)
 
     uint64_t x = d - c;
     uint64_t y = c + d;
-    u128 pz = (u128)d * d - (u128)x * y / 2; /* (c^2 + d^2) / 2 */
 
     /* powers of two (cheapest check, do it first) */
     unsigned vx = __builtin_ctzll(x);
@@ -2050,6 +2136,7 @@ static __attribute__((aligned(32))) int check_candidate(uint64_t c, uint64_t d)
     counters[1]++;
 #endif
 
+    u128 pz = (u128)d * d - (u128)x * y / 2; /* (c^2 + d^2) / 2 */
     uint64_t q = (uint64_t)1 << (vt / 4);
 
     /* powers of five; this branch covers 4 of the 129 residues */
@@ -2105,7 +2192,7 @@ static __attribute__((aligned(32))) int check_candidate(uint64_t c, uint64_t d)
     counters[3]++;
 #endif
 
-    u128 R = ((u128)(px << delta2)) * py * pz;
+    u128 R = ((u128)((px << delta2) * py)) * pz;
 
     /* 128-bit division is slow, so compute the remainder once for
        several moduli. */
