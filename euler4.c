@@ -3,8 +3,7 @@
  *
  *      a^4 + b^4 + c^4 = d^4
  *
- * Build:  make            (clang by default; make CC=gcc for GCC)
- *         gcc -O3 -fopenmp -march=native -DNDEBUG -o search euler4.c
+ * Build:  gcc -O3 -fopenmp -march=native -DNDEBUG -o search search.c
  * Run:    ./search [end]  or  ./search <start> <end>
  *         (default end = 3000000, start = 1)
  */
@@ -269,9 +268,9 @@ static inline uint64_t reminder(unsigned __int128 a, uint64_t b)
 #ifndef __x86_64__
   return a % b;
 #else
-  uint64_t result;
-  asm("divq %3" : "=d"(result): "a"((uint64_t)a), "d"((uint64_t)(a >> 64) % b), "r"(b) : "cc");
-  return result;
+  uint64_t quot, rem;
+  asm("divq %4" : "=a"(quot), "=d"(rem): "a"((unsigned long long)a), "d"((unsigned long long)(a >> 64) % b), "r"(b) : "cc");
+  return rem;
 #endif
 }
 
@@ -524,7 +523,7 @@ static uint64_t from_mont(const mont_t *mo, uint64_t t)
   return mo->n - m;
 }
 
-/* modular powering of (x + yв€љd) */
+/* modular powering of (x + y√d) */
 static uint64_t pp1(const mont_t *mo, uint64_t p, uint64_t pw)
 {
   const uint64_t mod = mo->n;
@@ -558,7 +557,7 @@ static uint64_t pp1(const mont_t *mo, uint64_t p, uint64_t pw)
   return from_mont(mo, rx);
 }
 
-/* modular powering of (x + yв€љ2) */
+/* modular powering of (x + y√2) */
 static uint64_t pp2(const mont_t *mo, uint64_t pw)
 {
   const uint64_t mod = mo->n;
@@ -855,6 +854,11 @@ static inline u128 mont_square_128(const mont128_t *mo, u128 aa)
     return r >= mo->n ? r - mo->n : r;
 }
 
+static inline u128 mont_quartic_128(const mont128_t *mo, u128 aa)
+{
+    return mont_square_128(mo, mont_square_128(mo, aa));
+}
+
 static inline u128 addmod128(u128 a, u128 b, u128 m)
 {
     assert(a < m);
@@ -863,11 +867,49 @@ static inline u128 addmod128(u128 a, u128 b, u128 m)
     return s >= m ? s - m : s;
 }
 
+static inline u128 mul2mod128(u128 a, u128 m)
+{
+    assert(a < m);
+    u128 s = a + a;
+    return s >= m ? s - m : s;
+}
+
 static inline u128 submod128(u128 a, u128 b, u128 m)
 {
     assert(a < m);
     assert(b < m);
+#if defined(__x86_64__)
+    /* The comparison is effectively random in the rho loop, so a branch
+       mispredicts often.  Force the "add m on borrow" with an sbb mask:
+       sbbq reg,reg turns the borrow flag into 0 or all ones in a single
+       instruction.  A C mask of the form (u128)0 - (u128)(a < b) needs a
+       full 128-bit negate and is significantly slower for gcc. */
+    uint64_t alo = (uint64_t)a, ahi = (uint64_t)(a >> 64);
+    uint64_t blo = (uint64_t)b, bhi = (uint64_t)(b >> 64);
+    uint64_t mlo = (uint64_t)m, mhi = (uint64_t)(m >> 64);
+    uint64_t dlo, dhi, m0, m1;
+
+    __asm__(
+        "movq %[alo], %[dlo]\n\t"
+        "movq %[ahi], %[dhi]\n\t"
+        "subq %[blo], %[dlo]\n\t"
+        "sbbq %[bhi], %[dhi]\n\t"
+        "sbbq %[m0], %[m0]\n\t"
+        "movq %[m0], %[m1]\n\t"
+        "andq %[mlo], %[m0]\n\t"
+        "andq %[mhi], %[m1]\n\t"
+        "addq %[m0], %[dlo]\n\t"
+        "adcq %[m1], %[dhi]\n\t"
+        : [dlo] "=&r"(dlo), [dhi] "=&r"(dhi),
+          [m0] "=&r"(m0), [m1] "=&r"(m1)
+        : [alo] "r"(alo), [ahi] "r"(ahi), [blo] "r"(blo),
+          [bhi] "r"(bhi), [mlo] "r"(mlo), [mhi] "r"(mhi)
+        : "cc");
+
+    return ((u128)dhi << 64) | dlo;
+#else
     return (a >= b) ? a - b : m + a - b;
+#endif
 }
 
 /* 2^256 mod n for odd n < 2^68 (Montgomery R^2, R = 2^128).
@@ -950,7 +992,7 @@ static __attribute__((noinline, aligned(64))) u128 pollard_128(const mont128_t *
     for (u128 a = 1; a < m - 1; ++a) {
         u128 power = 1, lam = 1;
         u128 tortoise = a;
-        u128 hare = addmod128(mont_square_128(mo, a), a, m);
+        u128 hare = addmod128(mont_quartic_128(mo, a), a, m);
         u128 prod = 1;
         u128 st = 0;
 
@@ -974,7 +1016,7 @@ static __attribute__((noinline, aligned(64))) u128 pollard_128(const mont128_t *
                     lam = 0;
                 }
             }
-            hare = addmod128(mont_square_128(mo, hare), a, m);
+            hare = addmod128(mont_quartic_128(mo, hare), a, m);
             lam += 1;
             ++st;
         }
@@ -1146,15 +1188,14 @@ static u128 pp1_128(const mont128_t *mo, uint64_t p, u128 pw)
 
     while ((prb >>= 1) != 0) {
         u128 t = mont_mul_128(mo, rx, ry);
-        ry = addmod128(t, t, mod);
+        ry = mul2mod128(t, mod);
 
         t = mont_mul_128(mo, rx, rx);
-        rx = addmod128(t, t, mod);
+        rx = mul2mod128(t, mod);
         rx = submod128(rx, one, mod);
 
         if (pw & prb) {
-            t = addmod128(mont_mul_128(mo, a, rx),
-                          mont_mul_128(mo, ry, d), mod);
+            t = addmod128(mont_mul_128(mo, a, rx), mont_mul_128(mo, ry, d), mod);
             ry = addmod128(mont_mul_128(mo, a, ry), rx, mod);
             rx = t;
         }
@@ -1167,23 +1208,22 @@ static u128 pp2_128(const mont128_t *mo, u128 pw)
     const u128 mod = mo->n;
     u128 one = mont_mul_128(mo, 1, mo->r2);   /* Montgomery 1 */
     u128 prb = (u128)1 << (bitcnt128(pw) - 1);
-    u128 ry = addmod128(one, one, mod);       /* 2 */
-    u128 rx = addmod128(ry, one, mod);        /* 3 */
+    u128 ry = mul2mod128(one, mod);       /* 2 */
+    u128 rx = addmod128(ry, one, mod);    /* 3 */
 
     while ((prb >>= 1) != 0) {
         u128 t = mont_mul_128(mo, rx, ry);
-        ry = addmod128(t, t, mod);
+        ry = mul2mod128(t, mod);
 
         t = mont_mul_128(mo, rx, rx);
-        rx = addmod128(t, t, mod);
+        rx = mul2mod128(t, mod);
         rx = submod128(rx, one, mod);
 
         if (pw & prb) {
-            u128 t2 = addmod128(addmod128(addmod128(rx, rx, mod), rx, mod),
-                                addmod128(addmod128(ry, ry, mod),
-                                          addmod128(ry, ry, mod), mod), mod);
-            ry = addmod128(addmod128(addmod128(ry, ry, mod), ry, mod),
-                           addmod128(rx, rx, mod), mod);
+            u128 t2 = addmod128(addmod128(mul2mod128(rx, mod), rx, mod),
+                                mul2mod128(mul2mod128(ry, mod), mod), mod);
+            ry = addmod128(addmod128(mul2mod128(ry, mod), ry, mod),
+                           mul2mod128(rx, mod), mod);
             rx = t2;
         }
     }
@@ -2380,7 +2420,7 @@ int main(int argc, char **argv)
 #endif
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 15) reduction(+:cand)
+#pragma omp parallel for schedule(guided) reduction(+:cand)
 #endif
     for (uint64_t d = start; d <= limit; d += 8) {
         if (d % 5 == 0) continue;
