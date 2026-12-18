@@ -1,9 +1,9 @@
 /*
- * euler4.c -- search for primitive integer solutions of
+ * search.c -- search for primitive integer solutions of
  *
  *      a^4 + b^4 + c^4 = d^4
  *
- * Build:  gcc -O3 -fopenmp -march=native -DNDEBUG -o search euler4.c
+ * Build:  gcc -O3 -fopenmp -march=native -DNDEBUG -o search search.c
  * Run:    ./search [end]  or  ./search <start> <end>
  *         (default end = 3000000, start = 1)
  */
@@ -887,26 +887,22 @@ static inline u128 submod128(u128 a, u128 b, u128 m)
     uint64_t alo = (uint64_t)a, ahi = (uint64_t)(a >> 64);
     uint64_t blo = (uint64_t)b, bhi = (uint64_t)(b >> 64);
     uint64_t mlo = (uint64_t)m, mhi = (uint64_t)(m >> 64);
-    uint64_t dlo, dhi, m0, m1;
+    uint64_t t;
 
     __asm__(
-        "movq %[alo], %[dlo]\n\t"
-        "movq %[ahi], %[dhi]\n\t"
-        "subq %[blo], %[dlo]\n\t"
-        "sbbq %[bhi], %[dhi]\n\t"
-        "sbbq %[m0], %[m0]\n\t"
-        "movq %[m0], %[m1]\n\t"
-        "andq %[mlo], %[m0]\n\t"
-        "andq %[mhi], %[m1]\n\t"
-        "addq %[m0], %[dlo]\n\t"
-        "adcq %[m1], %[dhi]\n\t"
-        : [dlo] "=&r"(dlo), [dhi] "=&r"(dhi),
-          [m0] "=&r"(m0), [m1] "=&r"(m1)
-        : [alo] "r"(alo), [ahi] "r"(ahi), [blo] "r"(blo),
-          [bhi] "r"(bhi), [mlo] "r"(mlo), [mhi] "r"(mhi)
+        "subq %[blo], %[alo]\n\t"
+        "sbbq %[bhi], %[ahi]\n\t"
+        "sbbq %[t], %[t]\n\t"
+        "andq %[t], %[mhi]\n\t"
+        "andq %[mlo], %[t]\n\t"
+        "addq %[t], %[alo]\n\t"
+        "adcq %[mhi], %[ahi]\n\t"
+        : [alo] "+&r"(alo), [ahi] "+&r"(ahi),
+          [t] "=&r"(t), [mhi] "+&r"(mhi)
+        : [blo] "r"(blo), [bhi] "r"(bhi), [mlo] "r"(mlo)
         : "cc");
 
-    return ((u128)dhi << 64) | dlo;
+    return ((u128)ahi << 64) | alo;
 #else
     return (a >= b) ? a - b : m + a - b;
 #endif
