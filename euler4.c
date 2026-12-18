@@ -3,7 +3,7 @@
  *
  *      a^4 + b^4 + c^4 = d^4
  *
- * Build:  gcc -O3 -fopenmp -march=native -DNDEBUG -o search search.c
+ * Build:  gcc -O3 -fopenmp -march=native -DNDEBUG -o search euler4.c
  * Run:    ./search [end]  or  ./search <start> <end>
  *         (default end = 3000000, start = 1)
  */
@@ -1641,6 +1641,9 @@ static int collect_odd(uint64_t n, factor_t *out, int *nout)
                     n = 1;
                 } else {
                     d = pollard(&mo);
+#ifdef USE_COUNTERS
+                    ++pollard_counter;
+#endif
                     if (d <= 1 || d >= n) return 0;
 
                     unsigned k = 0;
@@ -2236,9 +2239,9 @@ static __attribute__((aligned(32))) int check_candidate(uint64_t c, uint64_t d)
 
     /* 128-bit division is slow, so compute the remainder once for
        several moduli. */
-    uint64_t rem = reminder(R, (uint64_t)7 * 7 * 7 * 7 * 11 * 11 * 11 * 11 * 13 * 13 * 13 * 13 * 29 * 29 * 29 * 29);
+    uint64_t rem = reminder(R, (uint64_t)7 * 7 * 7 * 7 * 11 * 11 * 13 * 13 * 19 * 19 * 23 * 23 * 29 * 29 * 37 * 37);
 
-    /* A fourth power cannot be 7, 8 or 11 (mod 13), nor any residue in
+    /* Sum of two fourth powers cannot be 7, 8 or 11 (mod 13), nor any residue in
        FORBIDDEN29 modulo 29. */
     uint32_t r29 = (uint32_t)(rem % 29);
     if (unlikely(FORBIDDEN29 & (1u << r29))) return 0;
@@ -2252,24 +2255,58 @@ static __attribute__((aligned(32))) int check_candidate(uint64_t c, uint64_t d)
     counters[5]++;
 #endif
 
-    if (r13 == 0 && rem % (13 * 13 * 13 * 13) != 0) return 0;
+    if (unlikely(r13 == 0)) {
+        if (likely(rem % (13 * 13) != 0)) return 0;
+        if (likely(R % (13 * 13 * 13 * 13) != 0)) return 0;
+    }
 #ifdef USE_COUNTERS
     counters[6]++;
 #endif
 
-    if (rem % 7 == 0 && rem % (7 * 7 * 7 * 7) != 0) return 0;
+    if (unlikely(rem % 7 == 0))
+        if (likely(rem % (7 * 7 * 7 * 7) != 0)) return 0;
 #ifdef USE_COUNTERS
     counters[7]++;
 #endif
 
-    if (r29 == 0 && rem % (29 * 29 * 29 * 29) != 0) return 0;
+    if (unlikely(r29 == 0)) {
+        if (likely(rem % (29 * 29) != 0)) return 0;
+        if (likely(R % (29 * 29 * 29 * 29) != 0)) return 0;
+    }
 #ifdef USE_COUNTERS
     counters[8]++;
 #endif
 
-    if (rem % 11 == 0 && rem % (11 * 11 * 11 * 11) != 0) return 0;
+    if (unlikely(rem % 11 == 0)) {
+        if (likely(rem % (11 * 11) != 0)) return 0;
+        if (likely(R % (11 * 11 * 11 * 11) != 0)) return 0;
+    }
 #ifdef USE_COUNTERS
     counters[9]++;
+#endif
+
+    if (unlikely(rem % 37 == 0)) {
+        if (likely(rem % (37 * 37) != 0)) return 0;
+        if (likely(R % (37 * 37 * 37 * 37) != 0)) return 0;
+    }
+#ifdef USE_COUNTERS
+    counters[10]++;
+#endif
+
+    if (unlikely(rem % 19 == 0)) {
+        if (likely(rem % (19 * 19) != 0)) return 0;
+        if (likely(R % (19 * 19 * 19 * 19) != 0)) return 0;
+    }
+#ifdef USE_COUNTERS
+    counters[11]++;
+#endif
+
+    if (unlikely(rem % 23 == 0)) {
+        if (likely(rem % (23 * 23) != 0)) return 0;
+        if (likely(R % (23 * 23 * 23 * 23) != 0)) return 0;
+    }
+#ifdef USE_COUNTERS
+    counters[12]++;
 #endif
 
     /* Good primes from px, py and pz are collected in this list.
@@ -2317,17 +2354,27 @@ static __attribute__((aligned(32))) int check_candidate(uint64_t c, uint64_t d)
         }
     }
 
+#ifdef USE_COUNTERS
+    counters[13]++;
+#endif
+
     if (!process_odd((px < py) ? px : py, &q, good, &ng)) return 0;
+#ifdef USE_COUNTERS
+    counters[14]++;
+#endif
     if (!process_odd((px < py) ? py : px, &q, good, &ng)) return 0;
+#ifdef USE_COUNTERS
+    counters[15]++;
+#endif
     if (pz <= UINT64_MAX) {
         if (!process_odd((uint64_t)pz, &q, good, &ng)) return 0;
     } else {
         if (!process_odd_wide(pz, &q, good, &ng, big, &nbg)) return 0;
     }
 #ifdef USE_COUNTERS
-    counters[10]++;
+    counters[16]++;
 #endif
-
+    
     /* The Gaussian product contains only primes p = 1 (mod 8) and the
        leftover factor 2^delta2.  Bad primes were already moved into q;
        leaving them in Rg would make u^2 + v^2 = Rg unsolvable. */
