@@ -1,9 +1,9 @@
 /*
- * search.c -- search for primitive integer solutions of
+ * euler4.c -- search for primitive integer solutions of
  *
  *      a^4 + b^4 + c^4 = d^4
  *
- * Build:  gcc -O3 -fopenmp -march=native -DNDEBUG -o search search.c
+ * Build:  gcc -O3 -fopenmp -march=native -DNDEBUG -o search euler4.c
  * Run:    ./search [end]  or  ./search <start> <end>
  *         (default end = 3000000, start = 1)
  */
@@ -35,104 +35,104 @@ typedef unsigned __int128 u128;
 #define INV64B(x) INV32B(x)*(2-x*INV32B(x))
 
 static const unsigned small_prime[] = {
-    3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 
-    37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 
-    79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 
-    131, 137, 139, 149, 151, 157, 163, 167, 173, 179, 
-    181, 191, 193, 197, 199, 211, 223, 227, 229, 233, 
-    239, 241, 251, 257, 263, 269, 271, 277, 281, 283, 
-    293, 307, 311, 313, 317, 331, 337, 347, 349, 353, 
-    359, 367, 373, 379, 383, 389, 397, 401, 409, 419, 
-    421, 431, 433, 439, 443, 449, 457, 461, 463, 467, 
-    479, 487, 491, 499, 503, 509, 521, 523, 541, 547, 
-    557, 563, 569, 571, 577, 587, 593, 599, 601, 607, 
-    613, 617, 619, 631, 641, 643, 647, 653, 659, 661, 
-    673, 677, 683, 691, 701, 709, 719, 727, 733, 739, 
-    743, 751, 757, 761, 769, 773, 787, 797, 809, 811, 
-    821, 823, 827, 829, 839, 853, 857, 859, 863, 877, 
-    881, 883, 887, 907, 911, 919, 929, 937, 941, 947, 
-    953, 967, 971, 977, 983, 991, 997, 1009, 1013, 1019, 
-    1021, 1031, 1033, 1039, 1049, 1051, 1061, 1063, 1069, 1087, 
-    1091, 1093, 1097, 1103, 1109, 1117, 1123, 1129, 1151, 1153, 
-    1163, 1171, 1181, 1187, 1193, 1201, 1213, 1217, 1223, 1229, 
-    1231, 1237, 1249, 1259, 1277, 1279, 1283, 1289, 1291, 1297, 
-    1301, 1303, 1307, 1319, 1321, 1327, 1361, 1367, 1373, 1381, 
-    1399, 1409, 1423, 1427, 1429, 1433, 1439, 1447, 1451, 1453, 
-    1459, 1471, 1481, 1483, 1487, 1489, 1493, 1499, 1511, 1523, 
-    1531, 1543, 1549, 1553, 1559, 1567, 1571, 1579, 1583, 1597, 
-    1601, 1607, 1609, 1613, 1619, 1621, 1627, 1637, 1657, 1663, 
-    1667, 1669, 1693, 1697, 1699, 1709, 1721, 1723, 1733, 1741, 
-    1747, 1753, 1759, 1777, 1783, 1787, 1789, 1801, 1811, 1823, 
-    1831, 1847, 1861, 1867, 1871, 1873, 1877, 1879, 1889, 1901, 
-    1907, 1913, 1931, 1933, 1949, 1951, 1973, 1979, 1987, 1993, 
+    3, 5, 7, 11, 13, 17, 19, 23, 29, 31,
+    37, 41, 43, 47, 53, 59, 61, 67, 71, 73,
+    79, 83, 89, 97, 101, 103, 107, 109, 113, 127,
+    131, 137, 139, 149, 151, 157, 163, 167, 173, 179,
+    181, 191, 193, 197, 199, 211, 223, 227, 229, 233,
+    239, 241, 251, 257, 263, 269, 271, 277, 281, 283,
+    293, 307, 311, 313, 317, 331, 337, 347, 349, 353,
+    359, 367, 373, 379, 383, 389, 397, 401, 409, 419,
+    421, 431, 433, 439, 443, 449, 457, 461, 463, 467,
+    479, 487, 491, 499, 503, 509, 521, 523, 541, 547,
+    557, 563, 569, 571, 577, 587, 593, 599, 601, 607,
+    613, 617, 619, 631, 641, 643, 647, 653, 659, 661,
+    673, 677, 683, 691, 701, 709, 719, 727, 733, 739,
+    743, 751, 757, 761, 769, 773, 787, 797, 809, 811,
+    821, 823, 827, 829, 839, 853, 857, 859, 863, 877,
+    881, 883, 887, 907, 911, 919, 929, 937, 941, 947,
+    953, 967, 971, 977, 983, 991, 997, 1009, 1013, 1019,
+    1021, 1031, 1033, 1039, 1049, 1051, 1061, 1063, 1069, 1087,
+    1091, 1093, 1097, 1103, 1109, 1117, 1123, 1129, 1151, 1153,
+    1163, 1171, 1181, 1187, 1193, 1201, 1213, 1217, 1223, 1229,
+    1231, 1237, 1249, 1259, 1277, 1279, 1283, 1289, 1291, 1297,
+    1301, 1303, 1307, 1319, 1321, 1327, 1361, 1367, 1373, 1381,
+    1399, 1409, 1423, 1427, 1429, 1433, 1439, 1447, 1451, 1453,
+    1459, 1471, 1481, 1483, 1487, 1489, 1493, 1499, 1511, 1523,
+    1531, 1543, 1549, 1553, 1559, 1567, 1571, 1579, 1583, 1597,
+    1601, 1607, 1609, 1613, 1619, 1621, 1627, 1637, 1657, 1663,
+    1667, 1669, 1693, 1697, 1699, 1709, 1721, 1723, 1733, 1741,
+    1747, 1753, 1759, 1777, 1783, 1787, 1789, 1801, 1811, 1823,
+    1831, 1847, 1861, 1867, 1871, 1873, 1877, 1879, 1889, 1901,
+    1907, 1913, 1931, 1933, 1949, 1951, 1973, 1979, 1987, 1993,
     1997, 1999, 2003, 2011, 2017, 2027, 2029, 2039
 };
 
 static const uint64_t small_prime_inv[] = {
-    INV64B(3), INV64B(5), INV64B(7), INV64B(11), INV64B(13), INV64B(17), INV64B(19), INV64B(23), INV64B(29), INV64B(31), 
-    INV64B(37), INV64B(41), INV64B(43), INV64B(47), INV64B(53), INV64B(59), INV64B(61), INV64B(67), INV64B(71), INV64B(73), 
-    INV64B(79), INV64B(83), INV64B(89), INV64B(97), INV64B(101), INV64B(103), INV64B(107), INV64B(109), INV64B(113), INV64B(127), 
-    INV64B(131), INV64B(137), INV64B(139), INV64B(149), INV64B(151), INV64B(157), INV64B(163), INV64B(167), INV64B(173), INV64B(179), 
-    INV64B(181), INV64B(191), INV64B(193), INV64B(197), INV64B(199), INV64B(211), INV64B(223), INV64B(227), INV64B(229), INV64B(233), 
-    INV64B(239), INV64B(241), INV64B(251), INV64B(257), INV64B(263), INV64B(269), INV64B(271), INV64B(277), INV64B(281), INV64B(283), 
-    INV64B(293), INV64B(307), INV64B(311), INV64B(313), INV64B(317), INV64B(331), INV64B(337), INV64B(347), INV64B(349), INV64B(353), 
-    INV64B(359), INV64B(367), INV64B(373), INV64B(379), INV64B(383), INV64B(389), INV64B(397), INV64B(401), INV64B(409), INV64B(419), 
-    INV64B(421), INV64B(431), INV64B(433), INV64B(439), INV64B(443), INV64B(449), INV64B(457), INV64B(461), INV64B(463), INV64B(467), 
-    INV64B(479), INV64B(487), INV64B(491), INV64B(499), INV64B(503), INV64B(509), INV64B(521), INV64B(523), INV64B(541), INV64B(547), 
-    INV64B(557), INV64B(563), INV64B(569), INV64B(571), INV64B(577), INV64B(587), INV64B(593), INV64B(599), INV64B(601), INV64B(607), 
-    INV64B(613), INV64B(617), INV64B(619), INV64B(631), INV64B(641), INV64B(643), INV64B(647), INV64B(653), INV64B(659), INV64B(661), 
-    INV64B(673), INV64B(677), INV64B(683), INV64B(691), INV64B(701), INV64B(709), INV64B(719), INV64B(727), INV64B(733), INV64B(739), 
-    INV64B(743), INV64B(751), INV64B(757), INV64B(761), INV64B(769), INV64B(773), INV64B(787), INV64B(797), INV64B(809), INV64B(811), 
-    INV64B(821), INV64B(823), INV64B(827), INV64B(829), INV64B(839), INV64B(853), INV64B(857), INV64B(859), INV64B(863), INV64B(877), 
-    INV64B(881), INV64B(883), INV64B(887), INV64B(907), INV64B(911), INV64B(919), INV64B(929), INV64B(937), INV64B(941), INV64B(947), 
-    INV64B(953), INV64B(967), INV64B(971), INV64B(977), INV64B(983), INV64B(991), INV64B(997), INV64B(1009), INV64B(1013), INV64B(1019), 
-    INV64B(1021), INV64B(1031), INV64B(1033), INV64B(1039), INV64B(1049), INV64B(1051), INV64B(1061), INV64B(1063), INV64B(1069), INV64B(1087), 
-    INV64B(1091), INV64B(1093), INV64B(1097), INV64B(1103), INV64B(1109), INV64B(1117), INV64B(1123), INV64B(1129), INV64B(1151), INV64B(1153), 
-    INV64B(1163), INV64B(1171), INV64B(1181), INV64B(1187), INV64B(1193), INV64B(1201), INV64B(1213), INV64B(1217), INV64B(1223), INV64B(1229), 
-    INV64B(1231), INV64B(1237), INV64B(1249), INV64B(1259), INV64B(1277), INV64B(1279), INV64B(1283), INV64B(1289), INV64B(1291), INV64B(1297), 
-    INV64B(1301), INV64B(1303), INV64B(1307), INV64B(1319), INV64B(1321), INV64B(1327), INV64B(1361), INV64B(1367), INV64B(1373), INV64B(1381), 
-    INV64B(1399), INV64B(1409), INV64B(1423), INV64B(1427), INV64B(1429), INV64B(1433), INV64B(1439), INV64B(1447), INV64B(1451), INV64B(1453), 
-    INV64B(1459), INV64B(1471), INV64B(1481), INV64B(1483), INV64B(1487), INV64B(1489), INV64B(1493), INV64B(1499), INV64B(1511), INV64B(1523), 
-    INV64B(1531), INV64B(1543), INV64B(1549), INV64B(1553), INV64B(1559), INV64B(1567), INV64B(1571), INV64B(1579), INV64B(1583), INV64B(1597), 
-    INV64B(1601), INV64B(1607), INV64B(1609), INV64B(1613), INV64B(1619), INV64B(1621), INV64B(1627), INV64B(1637), INV64B(1657), INV64B(1663), 
-    INV64B(1667), INV64B(1669), INV64B(1693), INV64B(1697), INV64B(1699), INV64B(1709), INV64B(1721), INV64B(1723), INV64B(1733), INV64B(1741), 
-    INV64B(1747), INV64B(1753), INV64B(1759), INV64B(1777), INV64B(1783), INV64B(1787), INV64B(1789), INV64B(1801), INV64B(1811), INV64B(1823), 
-    INV64B(1831), INV64B(1847), INV64B(1861), INV64B(1867), INV64B(1871), INV64B(1873), INV64B(1877), INV64B(1879), INV64B(1889), INV64B(1901), 
-    INV64B(1907), INV64B(1913), INV64B(1931), INV64B(1933), INV64B(1949), INV64B(1951), INV64B(1973), INV64B(1979), INV64B(1987), INV64B(1993), 
+    INV64B(3), INV64B(5), INV64B(7), INV64B(11), INV64B(13), INV64B(17), INV64B(19), INV64B(23), INV64B(29), INV64B(31),
+    INV64B(37), INV64B(41), INV64B(43), INV64B(47), INV64B(53), INV64B(59), INV64B(61), INV64B(67), INV64B(71), INV64B(73),
+    INV64B(79), INV64B(83), INV64B(89), INV64B(97), INV64B(101), INV64B(103), INV64B(107), INV64B(109), INV64B(113), INV64B(127),
+    INV64B(131), INV64B(137), INV64B(139), INV64B(149), INV64B(151), INV64B(157), INV64B(163), INV64B(167), INV64B(173), INV64B(179),
+    INV64B(181), INV64B(191), INV64B(193), INV64B(197), INV64B(199), INV64B(211), INV64B(223), INV64B(227), INV64B(229), INV64B(233),
+    INV64B(239), INV64B(241), INV64B(251), INV64B(257), INV64B(263), INV64B(269), INV64B(271), INV64B(277), INV64B(281), INV64B(283),
+    INV64B(293), INV64B(307), INV64B(311), INV64B(313), INV64B(317), INV64B(331), INV64B(337), INV64B(347), INV64B(349), INV64B(353),
+    INV64B(359), INV64B(367), INV64B(373), INV64B(379), INV64B(383), INV64B(389), INV64B(397), INV64B(401), INV64B(409), INV64B(419),
+    INV64B(421), INV64B(431), INV64B(433), INV64B(439), INV64B(443), INV64B(449), INV64B(457), INV64B(461), INV64B(463), INV64B(467),
+    INV64B(479), INV64B(487), INV64B(491), INV64B(499), INV64B(503), INV64B(509), INV64B(521), INV64B(523), INV64B(541), INV64B(547),
+    INV64B(557), INV64B(563), INV64B(569), INV64B(571), INV64B(577), INV64B(587), INV64B(593), INV64B(599), INV64B(601), INV64B(607),
+    INV64B(613), INV64B(617), INV64B(619), INV64B(631), INV64B(641), INV64B(643), INV64B(647), INV64B(653), INV64B(659), INV64B(661),
+    INV64B(673), INV64B(677), INV64B(683), INV64B(691), INV64B(701), INV64B(709), INV64B(719), INV64B(727), INV64B(733), INV64B(739),
+    INV64B(743), INV64B(751), INV64B(757), INV64B(761), INV64B(769), INV64B(773), INV64B(787), INV64B(797), INV64B(809), INV64B(811),
+    INV64B(821), INV64B(823), INV64B(827), INV64B(829), INV64B(839), INV64B(853), INV64B(857), INV64B(859), INV64B(863), INV64B(877),
+    INV64B(881), INV64B(883), INV64B(887), INV64B(907), INV64B(911), INV64B(919), INV64B(929), INV64B(937), INV64B(941), INV64B(947),
+    INV64B(953), INV64B(967), INV64B(971), INV64B(977), INV64B(983), INV64B(991), INV64B(997), INV64B(1009), INV64B(1013), INV64B(1019),
+    INV64B(1021), INV64B(1031), INV64B(1033), INV64B(1039), INV64B(1049), INV64B(1051), INV64B(1061), INV64B(1063), INV64B(1069), INV64B(1087),
+    INV64B(1091), INV64B(1093), INV64B(1097), INV64B(1103), INV64B(1109), INV64B(1117), INV64B(1123), INV64B(1129), INV64B(1151), INV64B(1153),
+    INV64B(1163), INV64B(1171), INV64B(1181), INV64B(1187), INV64B(1193), INV64B(1201), INV64B(1213), INV64B(1217), INV64B(1223), INV64B(1229),
+    INV64B(1231), INV64B(1237), INV64B(1249), INV64B(1259), INV64B(1277), INV64B(1279), INV64B(1283), INV64B(1289), INV64B(1291), INV64B(1297),
+    INV64B(1301), INV64B(1303), INV64B(1307), INV64B(1319), INV64B(1321), INV64B(1327), INV64B(1361), INV64B(1367), INV64B(1373), INV64B(1381),
+    INV64B(1399), INV64B(1409), INV64B(1423), INV64B(1427), INV64B(1429), INV64B(1433), INV64B(1439), INV64B(1447), INV64B(1451), INV64B(1453),
+    INV64B(1459), INV64B(1471), INV64B(1481), INV64B(1483), INV64B(1487), INV64B(1489), INV64B(1493), INV64B(1499), INV64B(1511), INV64B(1523),
+    INV64B(1531), INV64B(1543), INV64B(1549), INV64B(1553), INV64B(1559), INV64B(1567), INV64B(1571), INV64B(1579), INV64B(1583), INV64B(1597),
+    INV64B(1601), INV64B(1607), INV64B(1609), INV64B(1613), INV64B(1619), INV64B(1621), INV64B(1627), INV64B(1637), INV64B(1657), INV64B(1663),
+    INV64B(1667), INV64B(1669), INV64B(1693), INV64B(1697), INV64B(1699), INV64B(1709), INV64B(1721), INV64B(1723), INV64B(1733), INV64B(1741),
+    INV64B(1747), INV64B(1753), INV64B(1759), INV64B(1777), INV64B(1783), INV64B(1787), INV64B(1789), INV64B(1801), INV64B(1811), INV64B(1823),
+    INV64B(1831), INV64B(1847), INV64B(1861), INV64B(1867), INV64B(1871), INV64B(1873), INV64B(1877), INV64B(1879), INV64B(1889), INV64B(1901),
+    INV64B(1907), INV64B(1913), INV64B(1931), INV64B(1933), INV64B(1949), INV64B(1951), INV64B(1973), INV64B(1979), INV64B(1987), INV64B(1993),
     INV64B(1997), INV64B(1999), INV64B(2003), INV64B(2011), INV64B(2017), INV64B(2027), INV64B(2029), INV64B(2039)
 };
 
 static const uint64_t small_prime_lim[] = {
-    UINT64_MAX/3, UINT64_MAX/5, UINT64_MAX/7, UINT64_MAX/11, UINT64_MAX/13, UINT64_MAX/17, UINT64_MAX/19, UINT64_MAX/23, UINT64_MAX/29, UINT64_MAX/31, 
-    UINT64_MAX/37, UINT64_MAX/41, UINT64_MAX/43, UINT64_MAX/47, UINT64_MAX/53, UINT64_MAX/59, UINT64_MAX/61, UINT64_MAX/67, UINT64_MAX/71, UINT64_MAX/73, 
-    UINT64_MAX/79, UINT64_MAX/83, UINT64_MAX/89, UINT64_MAX/97, UINT64_MAX/101, UINT64_MAX/103, UINT64_MAX/107, UINT64_MAX/109, UINT64_MAX/113, UINT64_MAX/127, 
-    UINT64_MAX/131, UINT64_MAX/137, UINT64_MAX/139, UINT64_MAX/149, UINT64_MAX/151, UINT64_MAX/157, UINT64_MAX/163, UINT64_MAX/167, UINT64_MAX/173, UINT64_MAX/179, 
-    UINT64_MAX/181, UINT64_MAX/191, UINT64_MAX/193, UINT64_MAX/197, UINT64_MAX/199, UINT64_MAX/211, UINT64_MAX/223, UINT64_MAX/227, UINT64_MAX/229, UINT64_MAX/233, 
-    UINT64_MAX/239, UINT64_MAX/241, UINT64_MAX/251, UINT64_MAX/257, UINT64_MAX/263, UINT64_MAX/269, UINT64_MAX/271, UINT64_MAX/277, UINT64_MAX/281, UINT64_MAX/283, 
-    UINT64_MAX/293, UINT64_MAX/307, UINT64_MAX/311, UINT64_MAX/313, UINT64_MAX/317, UINT64_MAX/331, UINT64_MAX/337, UINT64_MAX/347, UINT64_MAX/349, UINT64_MAX/353, 
-    UINT64_MAX/359, UINT64_MAX/367, UINT64_MAX/373, UINT64_MAX/379, UINT64_MAX/383, UINT64_MAX/389, UINT64_MAX/397, UINT64_MAX/401, UINT64_MAX/409, UINT64_MAX/419, 
-    UINT64_MAX/421, UINT64_MAX/431, UINT64_MAX/433, UINT64_MAX/439, UINT64_MAX/443, UINT64_MAX/449, UINT64_MAX/457, UINT64_MAX/461, UINT64_MAX/463, UINT64_MAX/467, 
-    UINT64_MAX/479, UINT64_MAX/487, UINT64_MAX/491, UINT64_MAX/499, UINT64_MAX/503, UINT64_MAX/509, UINT64_MAX/521, UINT64_MAX/523, UINT64_MAX/541, UINT64_MAX/547, 
-    UINT64_MAX/557, UINT64_MAX/563, UINT64_MAX/569, UINT64_MAX/571, UINT64_MAX/577, UINT64_MAX/587, UINT64_MAX/593, UINT64_MAX/599, UINT64_MAX/601, UINT64_MAX/607, 
-    UINT64_MAX/613, UINT64_MAX/617, UINT64_MAX/619, UINT64_MAX/631, UINT64_MAX/641, UINT64_MAX/643, UINT64_MAX/647, UINT64_MAX/653, UINT64_MAX/659, UINT64_MAX/661, 
-    UINT64_MAX/673, UINT64_MAX/677, UINT64_MAX/683, UINT64_MAX/691, UINT64_MAX/701, UINT64_MAX/709, UINT64_MAX/719, UINT64_MAX/727, UINT64_MAX/733, UINT64_MAX/739, 
-    UINT64_MAX/743, UINT64_MAX/751, UINT64_MAX/757, UINT64_MAX/761, UINT64_MAX/769, UINT64_MAX/773, UINT64_MAX/787, UINT64_MAX/797, UINT64_MAX/809, UINT64_MAX/811, 
-    UINT64_MAX/821, UINT64_MAX/823, UINT64_MAX/827, UINT64_MAX/829, UINT64_MAX/839, UINT64_MAX/853, UINT64_MAX/857, UINT64_MAX/859, UINT64_MAX/863, UINT64_MAX/877, 
-    UINT64_MAX/881, UINT64_MAX/883, UINT64_MAX/887, UINT64_MAX/907, UINT64_MAX/911, UINT64_MAX/919, UINT64_MAX/929, UINT64_MAX/937, UINT64_MAX/941, UINT64_MAX/947, 
-    UINT64_MAX/953, UINT64_MAX/967, UINT64_MAX/971, UINT64_MAX/977, UINT64_MAX/983, UINT64_MAX/991, UINT64_MAX/997, UINT64_MAX/1009, UINT64_MAX/1013, UINT64_MAX/1019, 
-    UINT64_MAX/1021, UINT64_MAX/1031, UINT64_MAX/1033, UINT64_MAX/1039, UINT64_MAX/1049, UINT64_MAX/1051, UINT64_MAX/1061, UINT64_MAX/1063, UINT64_MAX/1069, UINT64_MAX/1087, 
-    UINT64_MAX/1091, UINT64_MAX/1093, UINT64_MAX/1097, UINT64_MAX/1103, UINT64_MAX/1109, UINT64_MAX/1117, UINT64_MAX/1123, UINT64_MAX/1129, UINT64_MAX/1151, UINT64_MAX/1153, 
-    UINT64_MAX/1163, UINT64_MAX/1171, UINT64_MAX/1181, UINT64_MAX/1187, UINT64_MAX/1193, UINT64_MAX/1201, UINT64_MAX/1213, UINT64_MAX/1217, UINT64_MAX/1223, UINT64_MAX/1229, 
-    UINT64_MAX/1231, UINT64_MAX/1237, UINT64_MAX/1249, UINT64_MAX/1259, UINT64_MAX/1277, UINT64_MAX/1279, UINT64_MAX/1283, UINT64_MAX/1289, UINT64_MAX/1291, UINT64_MAX/1297, 
-    UINT64_MAX/1301, UINT64_MAX/1303, UINT64_MAX/1307, UINT64_MAX/1319, UINT64_MAX/1321, UINT64_MAX/1327, UINT64_MAX/1361, UINT64_MAX/1367, UINT64_MAX/1373, UINT64_MAX/1381, 
-    UINT64_MAX/1399, UINT64_MAX/1409, UINT64_MAX/1423, UINT64_MAX/1427, UINT64_MAX/1429, UINT64_MAX/1433, UINT64_MAX/1439, UINT64_MAX/1447, UINT64_MAX/1451, UINT64_MAX/1453, 
-    UINT64_MAX/1459, UINT64_MAX/1471, UINT64_MAX/1481, UINT64_MAX/1483, UINT64_MAX/1487, UINT64_MAX/1489, UINT64_MAX/1493, UINT64_MAX/1499, UINT64_MAX/1511, UINT64_MAX/1523, 
-    UINT64_MAX/1531, UINT64_MAX/1543, UINT64_MAX/1549, UINT64_MAX/1553, UINT64_MAX/1559, UINT64_MAX/1567, UINT64_MAX/1571, UINT64_MAX/1579, UINT64_MAX/1583, UINT64_MAX/1597, 
-    UINT64_MAX/1601, UINT64_MAX/1607, UINT64_MAX/1609, UINT64_MAX/1613, UINT64_MAX/1619, UINT64_MAX/1621, UINT64_MAX/1627, UINT64_MAX/1637, UINT64_MAX/1657, UINT64_MAX/1663, 
-    UINT64_MAX/1667, UINT64_MAX/1669, UINT64_MAX/1693, UINT64_MAX/1697, UINT64_MAX/1699, UINT64_MAX/1709, UINT64_MAX/1721, UINT64_MAX/1723, UINT64_MAX/1733, UINT64_MAX/1741, 
-    UINT64_MAX/1747, UINT64_MAX/1753, UINT64_MAX/1759, UINT64_MAX/1777, UINT64_MAX/1783, UINT64_MAX/1787, UINT64_MAX/1789, UINT64_MAX/1801, UINT64_MAX/1811, UINT64_MAX/1823, 
-    UINT64_MAX/1831, UINT64_MAX/1847, UINT64_MAX/1861, UINT64_MAX/1867, UINT64_MAX/1871, UINT64_MAX/1873, UINT64_MAX/1877, UINT64_MAX/1879, UINT64_MAX/1889, UINT64_MAX/1901, 
-    UINT64_MAX/1907, UINT64_MAX/1913, UINT64_MAX/1931, UINT64_MAX/1933, UINT64_MAX/1949, UINT64_MAX/1951, UINT64_MAX/1973, UINT64_MAX/1979, UINT64_MAX/1987, UINT64_MAX/1993, 
+    UINT64_MAX/3, UINT64_MAX/5, UINT64_MAX/7, UINT64_MAX/11, UINT64_MAX/13, UINT64_MAX/17, UINT64_MAX/19, UINT64_MAX/23, UINT64_MAX/29, UINT64_MAX/31,
+    UINT64_MAX/37, UINT64_MAX/41, UINT64_MAX/43, UINT64_MAX/47, UINT64_MAX/53, UINT64_MAX/59, UINT64_MAX/61, UINT64_MAX/67, UINT64_MAX/71, UINT64_MAX/73,
+    UINT64_MAX/79, UINT64_MAX/83, UINT64_MAX/89, UINT64_MAX/97, UINT64_MAX/101, UINT64_MAX/103, UINT64_MAX/107, UINT64_MAX/109, UINT64_MAX/113, UINT64_MAX/127,
+    UINT64_MAX/131, UINT64_MAX/137, UINT64_MAX/139, UINT64_MAX/149, UINT64_MAX/151, UINT64_MAX/157, UINT64_MAX/163, UINT64_MAX/167, UINT64_MAX/173, UINT64_MAX/179,
+    UINT64_MAX/181, UINT64_MAX/191, UINT64_MAX/193, UINT64_MAX/197, UINT64_MAX/199, UINT64_MAX/211, UINT64_MAX/223, UINT64_MAX/227, UINT64_MAX/229, UINT64_MAX/233,
+    UINT64_MAX/239, UINT64_MAX/241, UINT64_MAX/251, UINT64_MAX/257, UINT64_MAX/263, UINT64_MAX/269, UINT64_MAX/271, UINT64_MAX/277, UINT64_MAX/281, UINT64_MAX/283,
+    UINT64_MAX/293, UINT64_MAX/307, UINT64_MAX/311, UINT64_MAX/313, UINT64_MAX/317, UINT64_MAX/331, UINT64_MAX/337, UINT64_MAX/347, UINT64_MAX/349, UINT64_MAX/353,
+    UINT64_MAX/359, UINT64_MAX/367, UINT64_MAX/373, UINT64_MAX/379, UINT64_MAX/383, UINT64_MAX/389, UINT64_MAX/397, UINT64_MAX/401, UINT64_MAX/409, UINT64_MAX/419,
+    UINT64_MAX/421, UINT64_MAX/431, UINT64_MAX/433, UINT64_MAX/439, UINT64_MAX/443, UINT64_MAX/449, UINT64_MAX/457, UINT64_MAX/461, UINT64_MAX/463, UINT64_MAX/467,
+    UINT64_MAX/479, UINT64_MAX/487, UINT64_MAX/491, UINT64_MAX/499, UINT64_MAX/503, UINT64_MAX/509, UINT64_MAX/521, UINT64_MAX/523, UINT64_MAX/541, UINT64_MAX/547,
+    UINT64_MAX/557, UINT64_MAX/563, UINT64_MAX/569, UINT64_MAX/571, UINT64_MAX/577, UINT64_MAX/587, UINT64_MAX/593, UINT64_MAX/599, UINT64_MAX/601, UINT64_MAX/607,
+    UINT64_MAX/613, UINT64_MAX/617, UINT64_MAX/619, UINT64_MAX/631, UINT64_MAX/641, UINT64_MAX/643, UINT64_MAX/647, UINT64_MAX/653, UINT64_MAX/659, UINT64_MAX/661,
+    UINT64_MAX/673, UINT64_MAX/677, UINT64_MAX/683, UINT64_MAX/691, UINT64_MAX/701, UINT64_MAX/709, UINT64_MAX/719, UINT64_MAX/727, UINT64_MAX/733, UINT64_MAX/739,
+    UINT64_MAX/743, UINT64_MAX/751, UINT64_MAX/757, UINT64_MAX/761, UINT64_MAX/769, UINT64_MAX/773, UINT64_MAX/787, UINT64_MAX/797, UINT64_MAX/809, UINT64_MAX/811,
+    UINT64_MAX/821, UINT64_MAX/823, UINT64_MAX/827, UINT64_MAX/829, UINT64_MAX/839, UINT64_MAX/853, UINT64_MAX/857, UINT64_MAX/859, UINT64_MAX/863, UINT64_MAX/877,
+    UINT64_MAX/881, UINT64_MAX/883, UINT64_MAX/887, UINT64_MAX/907, UINT64_MAX/911, UINT64_MAX/919, UINT64_MAX/929, UINT64_MAX/937, UINT64_MAX/941, UINT64_MAX/947,
+    UINT64_MAX/953, UINT64_MAX/967, UINT64_MAX/971, UINT64_MAX/977, UINT64_MAX/983, UINT64_MAX/991, UINT64_MAX/997, UINT64_MAX/1009, UINT64_MAX/1013, UINT64_MAX/1019,
+    UINT64_MAX/1021, UINT64_MAX/1031, UINT64_MAX/1033, UINT64_MAX/1039, UINT64_MAX/1049, UINT64_MAX/1051, UINT64_MAX/1061, UINT64_MAX/1063, UINT64_MAX/1069, UINT64_MAX/1087,
+    UINT64_MAX/1091, UINT64_MAX/1093, UINT64_MAX/1097, UINT64_MAX/1103, UINT64_MAX/1109, UINT64_MAX/1117, UINT64_MAX/1123, UINT64_MAX/1129, UINT64_MAX/1151, UINT64_MAX/1153,
+    UINT64_MAX/1163, UINT64_MAX/1171, UINT64_MAX/1181, UINT64_MAX/1187, UINT64_MAX/1193, UINT64_MAX/1201, UINT64_MAX/1213, UINT64_MAX/1217, UINT64_MAX/1223, UINT64_MAX/1229,
+    UINT64_MAX/1231, UINT64_MAX/1237, UINT64_MAX/1249, UINT64_MAX/1259, UINT64_MAX/1277, UINT64_MAX/1279, UINT64_MAX/1283, UINT64_MAX/1289, UINT64_MAX/1291, UINT64_MAX/1297,
+    UINT64_MAX/1301, UINT64_MAX/1303, UINT64_MAX/1307, UINT64_MAX/1319, UINT64_MAX/1321, UINT64_MAX/1327, UINT64_MAX/1361, UINT64_MAX/1367, UINT64_MAX/1373, UINT64_MAX/1381,
+    UINT64_MAX/1399, UINT64_MAX/1409, UINT64_MAX/1423, UINT64_MAX/1427, UINT64_MAX/1429, UINT64_MAX/1433, UINT64_MAX/1439, UINT64_MAX/1447, UINT64_MAX/1451, UINT64_MAX/1453,
+    UINT64_MAX/1459, UINT64_MAX/1471, UINT64_MAX/1481, UINT64_MAX/1483, UINT64_MAX/1487, UINT64_MAX/1489, UINT64_MAX/1493, UINT64_MAX/1499, UINT64_MAX/1511, UINT64_MAX/1523,
+    UINT64_MAX/1531, UINT64_MAX/1543, UINT64_MAX/1549, UINT64_MAX/1553, UINT64_MAX/1559, UINT64_MAX/1567, UINT64_MAX/1571, UINT64_MAX/1579, UINT64_MAX/1583, UINT64_MAX/1597,
+    UINT64_MAX/1601, UINT64_MAX/1607, UINT64_MAX/1609, UINT64_MAX/1613, UINT64_MAX/1619, UINT64_MAX/1621, UINT64_MAX/1627, UINT64_MAX/1637, UINT64_MAX/1657, UINT64_MAX/1663,
+    UINT64_MAX/1667, UINT64_MAX/1669, UINT64_MAX/1693, UINT64_MAX/1697, UINT64_MAX/1699, UINT64_MAX/1709, UINT64_MAX/1721, UINT64_MAX/1723, UINT64_MAX/1733, UINT64_MAX/1741,
+    UINT64_MAX/1747, UINT64_MAX/1753, UINT64_MAX/1759, UINT64_MAX/1777, UINT64_MAX/1783, UINT64_MAX/1787, UINT64_MAX/1789, UINT64_MAX/1801, UINT64_MAX/1811, UINT64_MAX/1823,
+    UINT64_MAX/1831, UINT64_MAX/1847, UINT64_MAX/1861, UINT64_MAX/1867, UINT64_MAX/1871, UINT64_MAX/1873, UINT64_MAX/1877, UINT64_MAX/1879, UINT64_MAX/1889, UINT64_MAX/1901,
+    UINT64_MAX/1907, UINT64_MAX/1913, UINT64_MAX/1931, UINT64_MAX/1933, UINT64_MAX/1949, UINT64_MAX/1951, UINT64_MAX/1973, UINT64_MAX/1979, UINT64_MAX/1987, UINT64_MAX/1993,
     UINT64_MAX/1997, UINT64_MAX/1999, UINT64_MAX/2003, UINT64_MAX/2011, UINT64_MAX/2017, UINT64_MAX/2027, UINT64_MAX/2029, UINT64_MAX/2039
 };
 
@@ -277,7 +277,7 @@ static inline uint64_t reminder(unsigned __int128 a, uint64_t b)
 /* inverse of an odd n modulo 2^64 */
 static inline uint64_t mod_inv_2_64(uint64_t n) {
   assert(n % 2 == 1);
-  uint64_t x = (3*n)^2; 
+  uint64_t x = (3*n)^2;
   uint64_t y  = 1 - n*x;
   x = x*(1 + y); y *= y;
   x = x*(1 + y); y *= y;
@@ -401,7 +401,7 @@ static int jacobi(uint64_t a, uint64_t n)
         return 0;
 }
 
-static __attribute__((noinline)) unsigned min_nonres(uint64_t n)
+static __attribute__((noinline, aligned(64))) unsigned min_nonres(uint64_t n)
 {
   assert(n % 2 == 1);
 
@@ -565,7 +565,7 @@ static uint64_t pp2(const mont_t *mo, uint64_t pw)
 
   uint64_t p_one = (0ull - mod) % mod;
   /* start point (3, 2) */
-  uint64_t ry = mul2mod(p_one, mod);    
+  uint64_t ry = mul2mod(p_one, mod);
   uint64_t rx = addmod(ry, p_one, mod);
 
   while ((prb >>= 1) != 0)
@@ -968,8 +968,7 @@ static u128 gcd128(u128 a, u128 b)
         u128 t = a % b;
         a = b;
         b = t;
-        /* once both fit in 64 bits the binary gcd is much cheaper than
-           the 128-bit division below */
+        /* once both fit in 64 bits the binary gcd is much cheaper than 128-bit division */
         if ((a >> 64) == 0)
             return gcd64((uint64_t)a, (uint64_t)b);
     }
@@ -984,16 +983,19 @@ static __attribute__((noinline, aligned(64))) u128 pollard_128(const mont128_t *
 {
     u128 m = mo->n;
     assert(m % 2 == 1);
+    u128 m2 = mont_mul_128(mo, m - 2, mo->r2);
 
     for (u128 a = 1; a < m - 1; ++a) {
-        u128 power = 1, lam = 1;
+        if (a == m2) ++a;
+        uint64_t power = 1, lam = 1;
         u128 tortoise = a;
         u128 hare = addmod128(mont_quartic_128(mo, a), a, m);
         u128 prod = 1;
-        u128 st = 0;
+        uint64_t st = 0;
 
         while (1) {
             u128 t = mont_mul_128(mo, submod128(tortoise, hare, m), prod);
+            u128 h = addmod128(mont_quartic_128(mo, hare), a, m);
             if (t == 0) {
                 t = gcd128(m, prod);
                 if (t != 1)
@@ -1012,7 +1014,7 @@ static __attribute__((noinline, aligned(64))) u128 pollard_128(const mont128_t *
                     lam = 0;
                 }
             }
-            hare = addmod128(mont_quartic_128(mo, hare), a, m);
+            hare = h;
             lam += 1;
             ++st;
         }
@@ -1093,7 +1095,7 @@ static uint64_t isqrt128(u128 x)
 }
 
 /* ------------------------------------------------------------------ */
-/* 128-bit Lucas test: port of pp1/pp2/lukastest above                 */
+/* 128-bit Lucas test: port of pp1/pp2/lukastest above                */
 /* ------------------------------------------------------------------ */
 
 static inline unsigned bitcnt128(u128 x)
@@ -1285,7 +1287,7 @@ static int strong_test_128(const mont128_t *mo, u128 x, unsigned k,
 /* Strong Miller-Rabin to bases 2 and 3 followed by the Lucas test --
    the 64-bit combination plus one extra base.  noinline keeps this
    large function out of process_odd_wide(). */
-static __attribute__((noinline)) int is_prime_128(const mont128_t *mo)
+static __attribute__((noinline, aligned(64))) int is_prime_128(const mont128_t *mo)
 {
     const u128 n = mo->n;
     assert(n & 1);
@@ -1363,7 +1365,7 @@ static inline size_t spf_index(uint64_t n)
  * Keep this out of line: inlining it into process_odd bloats the
  * factorization hot path and costs about 10% on long runs.
  */
-static __attribute__((noinline)) uint64_t find_small_prime_divider(uint64_t n)
+static __attribute__((noinline, aligned(64))) uint64_t find_small_prime_divider(uint64_t n)
 {
     if (n <= FACTOR_TABLE_LIMIT) {
         uint16_t p = spf_table[spf_index(n)];
@@ -1388,7 +1390,7 @@ static __attribute__((noinline)) uint64_t find_small_prime_divider(uint64_t n)
  *
  * A bad prime must have an exponent divisible by 4; p^(e/4) goes into q.
  */
-static int append_factor(factor_t *pairs, int *ng, uint64_t p, unsigned e, uint64_t *q)
+static __attribute__((noinline, aligned(64))) int append_factor(factor_t *pairs, int *ng, uint64_t p, unsigned e, uint64_t *q)
 {
     assert(e > 0);
 
@@ -1429,17 +1431,6 @@ static int merge_factor(factor_t *f, int *nf, uint64_t p, unsigned e)
     return (*nf)++;
 }
 
-/* Can the bad prime p still occur in an unprocessed part?  If not, its
-   exponent is final and the candidate can be rejected immediately. */
-static int p_still_possible(uint64_t p, uint64_t n,
-                            const pending_t *stack, int sp)
-{
-    if (n % p == 0) return 1;
-    for (int i = 0; i < sp; ++i)
-        if (stack[i].v % p == 0) return 1;
-    return 0;
-}
-
 /* Factor n (< FACTOR_TABLE_LIMIT, coprime to 30) using the SPF table.
    Adds every prime factor to pairs/q.  Returns 0 for a bad prime with
    exponent not divisible by 4. */
@@ -1450,11 +1441,9 @@ static int factor_by_spf(uint64_t n, uint64_t *q, factor_t *pairs, int *ng)
     while (n > 1) {
         uint64_t p = spf_table[spf_index(n)];
         if (p == 0) {
-            p = n;
-            n = 1;
-        } else {
-            n /= p;
+            return append_factor(pairs, ng, n, 1, q);
         }
+        n /= p;
 
         unsigned e = 1;
         while (n % p == 0) {
@@ -1477,8 +1466,7 @@ static uint64_t factor_by_small_odd(uint64_t n, uint64_t *q,
     assert(n % 3 != 0 && n % 5 != 0);  /* spf_index() expects coprime to 30 */
 
     if (n < FACTOR_TABLE_LIMIT) {
-        if (!factor_by_spf(n, q, pairs, ng)) return 0;
-        return 1;
+        return factor_by_spf(n, q, pairs, ng);
     }
 
     for (unsigned i = 2; i < CNT(small_prime); ++i) {
@@ -1493,15 +1481,9 @@ static uint64_t factor_by_small_odd(uint64_t n, uint64_t *q,
             if (!append_factor(pairs, ng, small_prime[i], k, q)) return 0;
 
             if (n < FACTOR_TABLE_LIMIT) {
-                if (!factor_by_spf(n, q, pairs, ng)) return 0;
-                return 1;
+                return factor_by_spf(n, q, pairs, ng);
             }
         }
-    }
-
-    if (n < FACTOR_TABLE_LIMIT) {
-        if (!factor_by_spf(n, q, pairs, ng)) return 0;
-        return 1;
     }
     return n;
 }
@@ -1514,38 +1496,42 @@ static uint64_t factor_by_small_odd(uint64_t n, uint64_t *q,
  *                      then p^(e/4) goes into q.
  *
  * No recursion: pollard may return a composite divisor, so such parts
- * are put on an explicit stack.  Prime exponents are accumulated in a
- * local table and checked as soon as no unprocessed part can contain p.
+ * are put on an explicit stack.
  */
-static int process_odd(uint64_t n, uint64_t *q, factor_t *pairs, int *idx)
+static __attribute__((noinline, aligned(64))) int process_odd(uint64_t n, uint64_t *q, factor_t *pairs, int *idx)
 {
     assert((n & 1) != 0);
     n = factor_by_small_odd(n, q, pairs, idx);
     if (n <= 1) return (int)n;
 
-    pending_t stack[MAX_FACTORS];
+    uint64_t stack[MAX_FACTORS];
     int sp = 0;
-    unsigned mult = 1;
-
-    factor_t found[MAX_FACTORS];
-    int nf = 0;
 
     for (;;) {
         while (n > 1) {
-            uint64_t d = find_small_prime_divider(n);
-            int fi;
+            if (n <= FACTOR_TABLE_LIMIT) {
+                uint64_t d = spf_table[spf_index(n)];
 
-            if (d == n) {               /* n is prime */
-                fi = merge_factor(found, &nf, n, mult);
-                n = 1;
-            } else if (d != 0) {        /* small prime divisor */
-                unsigned k = 0;
-                do {
+                unsigned k = 1;
+                if (d == 0) {               /* n is prime */
+                    d = n;
+                    n = 1;
+                } else {
+                    /* small prime divisor */
                     n /= d;
-                    ++k;
-                } while (n % d == 0);
-
-                fi = merge_factor(found, &nf, d, k * mult);
+                    while (n % d == 0) {
+                        n /= d;
+                        ++k;
+                    }
+                }
+                for (int i = 0; i < sp; i++) {
+                    while(stack[i] % d == 0) {
+                        stack[i] /= d;
+                        ++k;
+                    }
+                }
+                if (!append_factor(pairs, idx, d, k, q))
+                    return 0;
             } else {                    /* n > FACTOR_TABLE_LIMIT */
                 /* Primality testing and Pollard rho share one
                    Montgomery context for the same n. */
@@ -1553,50 +1539,41 @@ static int process_odd(uint64_t n, uint64_t *q, factor_t *pairs, int *idx)
                 mont_init(&mo, n);
 
                 if (mont_miller_rabin(&mo) && lukastest(&mo)) {
-                    fi = merge_factor(found, &nf, n, mult);
+                    /* prime factor */
+                    unsigned k = 1;
+                    for (int i = 0; i < sp; i++) {
+                        while(stack[i] % n == 0) {
+                            stack[i] /= n;
+                            ++k;
+                        }
+                    }
+                    if (!append_factor(pairs, idx, n, k, q))
+                        return 0;
                     n = 1;
                 } else {
-                    d = pollard(&mo);
+                    uint64_t d = pollard(&mo);
 #ifdef USE_COUNTERS
                     ++pollard_counter;
 #endif
                     if (d <= 1 || d >= n) return 0;
-
-                    /* exact power of d in n; factor d first so a bad
-                       divisor stops the candidate immediately */
-                    unsigned k = 0;
-                    do {
-                        n /= d;
-                        ++k;
-                    } while (n % d == 0);
-
-                    if (n > 1) {
-                        assert(sp < MAX_FACTORS);
-                        stack[sp].v = n;
-                        stack[sp].mult = mult;
-                        ++sp;
+                    n /= d;
+                    assert(sp < MAX_FACTORS);
+                    if (n < d) {
+                        stack[sp] = d;
+                    } else {
+                        stack[sp] = n;
+                        n = d;
                     }
-                    n = d;
-                    mult *= k;
-                    continue;
+                    ++sp;
                 }
             }
-
-            if ((found[fi].p & 7) != 1 && (found[fi].e & 3) &&
-                !p_still_possible(found[fi].p, n, stack, sp))
-                return 0;               /* bad divisor, early exit */
         }
 
         if (sp == 0) break;
 
         --sp;
-        n = stack[sp].v;
-        mult = stack[sp].mult;
+        n = stack[sp];
     }
-
-    for (int i = 0; i < nf; ++i)
-        if (!append_factor(pairs, idx, found[i].p, found[i].e, q))
-            return 0;
 
     return 1;
 }
@@ -2370,7 +2347,7 @@ static __attribute__((aligned(32))) int check_candidate(uint64_t c, uint64_t d)
 #ifdef USE_COUNTERS
     counters[16]++;
 #endif
-    
+
     /* The Gaussian product contains only primes p = 1 (mod 8) and the
        leftover factor 2^delta2.  Bad primes were already moved into q;
        leaving them in Rg would make u^2 + v^2 = Rg unsolvable. */
