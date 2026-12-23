@@ -163,16 +163,6 @@ typedef struct {
     unsigned e;
 } factor_t;
 
-/* A good prime p > 2^64 found in pz.  Its exponent is always 1 because
-   p^2 > 2^128 > R.  Such primes are kept in a separate list so that the
-   common <= 2^64 path keeps using the compact factor_t. */
-#define MAX_BIG_GOOD 2
-
-typedef struct {
-    u128 p;
-    unsigned e;
-} big_good_t;
-
 /* ------------------------------------------------------------------ */
 /* smallest-prime-factor table for numbers coprime to 30              */
 /* ------------------------------------------------------------------ */
@@ -226,8 +216,7 @@ static size_t gauss_pre_mask;
 typedef struct {
     factor_t *good;
     int ng;
-    big_good_t *big;
-    int nbg;
+    u128 big_good;          /* zero if absent; otherwise exponent is 1 */
     int delta2;
     u128 R;
     uint64_t q, c, d;
@@ -1659,8 +1648,7 @@ static int collect_odd(uint64_t n, factor_t *out, int *nout)
  * bloat check_candidate(), and the alignment keeps the wide path fast.
  */
 static __attribute__((noinline, aligned(64))) int process_odd_wide(u128 n, uint64_t *q,
-                            factor_t *good, int *ng,
-                            big_good_t *big, int *nbg)
+                            factor_t *good, int *ng, u128 *big_good)
 {
     assert((n & 1) != 0);
     assert(n < ((u128)1 << 68));
@@ -1692,10 +1680,8 @@ static __attribute__((noinline, aligned(64))) int process_odd_wide(u128 n, uint6
     if (is_prime_128(&mo)) {
         if ((n & 7) != 1)
             return 0;               /* bad prime with exponent 1 */
-        assert(*nbg < MAX_BIG_GOOD);
-        big[*nbg].p = n;
-        big[*nbg].e = 1;
-        ++*nbg;
+        assert(*big_good == 0);
+        *big_good = n;
         return 1;
     }
 
@@ -2002,7 +1988,7 @@ static int enum_gauss(enum_ctx *ctx, int idx, gauss_t cur)
 {
     if (ctx->found) return 1;
 
-    if (idx == ctx->ng + ctx->nbg) {
+    if (idx == ctx->ng + (ctx->big_good != 0)) {
         gauss_t z = cur;
         if (ctx->delta2) {
             gauss_t w = { 1, 1 };
@@ -2045,8 +2031,7 @@ static int enum_gauss(enum_ctx *ctx, int idx, gauss_t cur)
     if (idx < ctx->ng) {
         e = ctx->good[idx].e;
     } else {
-        int j = idx - ctx->ng;
-        e = ctx->big[j].e;
+        e = 1;
     }
 
     gauss_t pi = { A, B };
@@ -2073,14 +2058,13 @@ static int enum_gauss(enum_ctx *ctx, int idx, gauss_t cur)
 }
 
 static int try_gauss(u128 R, factor_t *good, int ng,
-                     big_good_t *big, int nbg, int delta2,
+                     u128 big_good, int delta2,
                      uint64_t q, uint64_t c, uint64_t d)
 {
     enum_ctx ctx;
     ctx.good = good;
     ctx.ng = ng;
-    ctx.big = big;
-    ctx.nbg = nbg;
+    ctx.big_good = big_good;
     ctx.delta2 = delta2;
     ctx.R = R;
     ctx.q = q;
@@ -2090,12 +2074,12 @@ static int try_gauss(u128 R, factor_t *good, int ng,
 
     /* The representation of a prime does not depend on the path taken
        through the enumeration, so compute each one exactly once. */
-    int64_t A[MAX_GOOD_FACTORS + MAX_BIG_GOOD];
-    int64_t B[MAX_GOOD_FACTORS + MAX_BIG_GOOD];
+    int64_t A[MAX_GOOD_FACTORS + 1];
+    int64_t B[MAX_GOOD_FACTORS + 1];
     for (int i = 0; i < ng; ++i)
         gauss_prime_repr(good[i].p, &A[i], &B[i]);
-    for (int j = 0; j < nbg; ++j)
-        gauss_repr_raw_128(big[j].p, &A[ng + j], &B[ng + j]);
+    if (big_good)
+        gauss_repr_raw_128(big_good, &A[ng], &B[ng]);
     ctx.A = A;
     ctx.B = B;
 
@@ -2283,11 +2267,11 @@ static __attribute__((aligned(32))) int check_candidate(uint64_t c, uint64_t d)
 #endif
 
     /* Good primes from px, py and pz are collected in this list.
-       Good primes above 2^64 can only come from pz. */
+       A good prime above 2^64 can only come from pz, and pz < 2^68
+       permits at most one; its exponent is always 1. */
     factor_t good[MAX_GOOD_FACTORS];
     int ng = 0;
-    big_good_t big[MAX_BIG_GOOD];
-    int nbg = 0;
+    u128 big_good = 0;
 
     /* Take out the common divisor of px and py before the first
        process_odd() call.  For odd c and d, an odd prime p | g divides
@@ -2342,7 +2326,7 @@ static __attribute__((aligned(32))) int check_candidate(uint64_t c, uint64_t d)
     if (pz <= UINT64_MAX) {
         if (!process_odd((uint64_t)pz, &q, good, &ng)) return 0;
     } else {
-        if (!process_odd_wide(pz, &q, good, &ng, big, &nbg)) return 0;
+        if (!process_odd_wide(pz, &q, good, &ng, &big_good)) return 0;
     }
 #ifdef USE_COUNTERS
     counters[16]++;
@@ -2357,14 +2341,11 @@ static __attribute__((aligned(32))) int check_candidate(uint64_t c, uint64_t d)
         for (unsigned e = good[i].e; e != 0; --e)
             Rg *= p;
     }
-    for (int i = 0; i < nbg; ++i) {
-        u128 p = big[i].p;
-        for (unsigned e = big[i].e; e != 0; --e)
-            Rg *= p;
-    }
+    if (big_good)
+        Rg *= big_good;
     assert(Rg < ((u128)1 << 124));
 
-    return try_gauss(Rg, good, ng, big, nbg, delta2, q, c, d);
+    return try_gauss(Rg, good, ng, big_good, delta2, q, c, d);
 }
 
 static void show_usage(char* name) {
